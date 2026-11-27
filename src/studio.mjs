@@ -147,7 +147,8 @@ async function refreshAssets() {
   const merged = new Map(bearing);
   for (const asset of response.assets) {
     const reference = bearing.get(asset.id);
-    merged.set(asset.id,{...asset,...(reference ? {group:reference.group,driveUrl:reference.url,bearing:true} : {}),source:'cloud'});
+    merged.set(asset.id,{...asset,...(reference ? {group:reference.group,driveUrl:reference.url,bearing:true} : {}),
+      ...(asset.id.startsWith('vaderland-') ? {group:'Vaderland songs'} : {}),source:'cloud'});
   }
   for (const item of localUploads.values()) merged.set(item.id,item);
   assets = merged;
@@ -299,7 +300,7 @@ function renderMedia() {
   const list = [...assets.values()].filter(asset=>{
     const isBearing = bearing.has(asset.id);
     return (!query || (asset.name+' '+asset.group).toLowerCase().includes(query)) &&
-      (filter==='all' || filter===asset.kind || (filter==='bearing' && isBearing) || (filter==='studio' && !isBearing));
+      (filter==='all' || filter===asset.kind || (filter==='bearing' && isBearing) || (filter==='studio' && !isBearing) || (filter==='vaderland' && asset.id.startsWith('vaderland-')));
   });
   $('media-count').textContent = list.length+' files';
   const fragment = document.createDocumentFragment();
