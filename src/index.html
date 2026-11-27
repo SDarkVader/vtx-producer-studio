@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111416">
+  <title>VTX Producer Studio</title>
+  <link rel="stylesheet" href="/studio.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="VTX Producer Studio"><span class="brand-mark">V<span>✦</span></span><span>VTX <strong>PRODUCER</strong></span></a>
+    <nav aria-label="Workspaces"><a href="/" aria-current="page">Film &amp; Foley</a><a href="/classic">Music &amp; Classic Producer ↗</a></nav>
+    <div class="top-actions"><span id="cloud" data-state="working" role="status">Connecting…</span><button id="fullscreen" title="Full screen" aria-label="Full screen">⛶</button><button id="save" title="Ctrl+S">Save</button><button id="export" class="primary">Export <span aria-hidden="true">↗</span></button></div>
+  </header>
+  <main>
+    <section class="projectbar" aria-label="Project controls">
+      <div class="project-title"><label for="project-name">ACTIVE PROJECT</label><input id="project-name" type="text" maxlength="100" aria-label="Project name"></div>
+      <select id="projects" aria-label="Open project"></select>
+      <button id="new-project">New project</button><button id="duplicate" title="Save a copy">Duplicate</button>
+        <label class="step-select">Workspace <select id="step" aria-label="Production step"><option value="edit">Edit timeline</option><option value="media">Organize media</option><option value="cues">Cue sheet &amp; notes</option><option value="deliver">Deliver &amp; Descript</option></select></label>
+    </section>
+    <section class="workbench" aria-label="Editing workspace">
+      <aside class="bin panel" aria-label="Media library">
+        <div class="panel-head"><h2>Media library</h2><button id="import" class="small primary">+ Import</button><input type="file" id="files" accept="audio/*,video/*,image/*,.wav,.mp3,.aiff,.m4a,.mp4,.mov,.mkv,.webm,.pdf,.md" multiple hidden></div>
+        <div class="bin-tools"><input id="search" type="search" placeholder="Search media…" aria-label="Search media"><select id="asset-filter" aria-label="Filter media"><option value="all">All files</option><option value="video">Video</option><option value="audio">Audio</option><option value="image">Images</option><option value="document">Documents</option><option value="studio">My uploads</option><option value="bearing">Bearing pack</option></select></div>
+        <div class="assets" id="assets"></div>
+        <div class="bin-foot"><a id="drive-link" target="_blank" rel="noopener">Bearing on Drive ↗</a><span id="media-count"></span></div>
+      </aside>
+      <section class="viewer panel" aria-label="Program monitor">
+        <div class="panel-head"><h2 id="monitor-label">Program monitor</h2><button id="preview-close" class="small" hidden>Back to timeline</button><button id="monitor-focus" class="small" aria-pressed="false">Focus</button><span id="monitor-format">16:9</span><button id="monitor-fullscreen" class="small" title="Full screen monitor" aria-label="Full screen monitor">⛶</button></div>
+        <div class="film-frame">
+          <canvas id="canvas" width="1280" height="720" aria-label="Edited video preview"></canvas>
+          <video id="decoder" muted playsinline tabindex="-1" aria-hidden="true"></video>
+          <div id="source" hidden></div>
+          <div id="monitor-empty" class="monitor-empty" hidden><span class="frame-icon">▱</span><strong>Program monitor</strong><span>Add a picture clip to the timeline.</span></div>
+        </div>
+        <div class="transport">
+          <output id="timecode">00:00.000</output>
+          <div><button id="head" title="Go to start · Home" aria-label="Go to start">|◀</button><button id="back" title="Previous frame" aria-label="Previous frame">‹</button><button id="play" class="primary" title="Play or pause · Space" aria-label="Play">▶</button><button id="stop" title="Stop" aria-label="Stop">■</button><button id="forward" title="Next frame" aria-label="Next frame">›</button><button id="tail" title="Go to end · End" aria-label="Go to end">▶|</button><button id="loop" aria-pressed="false" title="Loop playback" aria-label="Loop playback">↻</button></div>
+          <span id="sequence-duration">00:15.000</span>
+        </div>
+      </section>
+      <button id="mobile-inspect" aria-expanded="false">Clip &amp; track controls</button>
+      <aside class="inspector panel" aria-label="Clip inspector">
+        <div class="panel-head"><h2>Inspector</h2><span id="selection-type"></span></div>
+        <div id="inspector"></div>
+      </aside>
+    </section>
+    <section class="timeline panel" aria-label="Timeline">
+      <div class="panel-head timeline-bar">
+        <h2>Timeline</h2>
+        <div class="edit-tools"><button id="undo" title="Undo · Ctrl+Z">↶</button><button id="redo" title="Redo · Ctrl+Shift+Z">↷</button><button id="split" title="Split at playhead · S">Split</button><button id="marker" title="Add cue · M">+ Cue</button><button id="tracks">+ Track</button><button id="record" class="record">● Record Foley</button></div>
+        <label class="zoom">Zoom <input id="zoom" type="range" min="1" max="5" step=".1" value="1" aria-label="Timeline zoom"></label>
+        <button id="snap" aria-pressed="true" title="Snap to adjacent clips and cues">Snap</button>
+      </div>
+      <div id="timeline-scroll" class="timeline-scroll"><div id="timeline-grid"></div></div>
+      <div class="timeline-foot"><span id="timeline-hint">Drag a clip to move it. Drag either edge to trim.</span><span>Space · Play &nbsp; S · Split &nbsp; M · Cue</span></div>
+    </section>
+    <section id="step-panel" class="panel step-panel" hidden></section>
+  </main>
+  <dialog id="dialog"><form method="dialog"><button class="close" value="cancel" aria-label="Close">×</button></form><div id="dialog-content"></div></dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script type="module" src="/studio.mjs"></script>
+</body>
+</html>
