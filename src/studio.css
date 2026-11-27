@@ -213,25 +213,11 @@ audio.source-media { width: min(90%, 425px); }
 .cue-list { display: grid; gap: 5px; padding: 0; list-style: none; }
 .cue-list button { overflow: hidden; max-width: 100%; text-overflow: ellipsis; text-align: left; }
 
-#step-panel { display: none; min-height: 310px; }
-#step-panel > :not(.panel-head) { padding: 13px 15px; }
 .step-panel :is(.inspector-body, .dialog-actions, .cue-list) { max-width: 760px; }
 .step-panel .cue-list > * { display: flex; align-items: center; gap: 8px; }
 .step-panel .control-grid { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
-#mobile-inspect { display: none; }
-body[data-step='media'] .workbench { grid-template-columns: minmax(235px, 1fr) minmax(0, 2.65fr); }
-body[data-step='media'] .workbench > .panel { height: clamp(360px, 63vh, 728px); }
-body[data-step='media'] :is(.inspector, .timeline) { display: none; }
-body[data-step='edit'][data-focus='monitor'] .workbench { grid-template-columns: minmax(0, 3fr) minmax(220px, 1fr); }
-body[data-step='edit'][data-focus='monitor'] .workbench > .bin { display: none; }
-body[data-step='edit'][data-focus='monitor'] .workbench > :is(.viewer, .inspector) { height: clamp(395px, 55vh, 680px); }
-body:is([data-step='classic'], [data-step='cues'], [data-step='deliver']) :is(.workbench, .timeline) { display: none; }
-body:is([data-step='cues'], [data-step='deliver']) #step-panel { display: block; }
 
 .mix-channel, .recording-deck, .capture-level { min-width: 0; }
-body[data-step='mix'] .workbench { grid-template-columns: minmax(0, 1.35fr) minmax(330px, 1fr); }
-body[data-step='mix'] .workbench > :is(.bin, .inspector) { display: none; }
-body[data-step='mix'] .workbench > :is(.viewer, .mixer) { height: clamp(325px, 49vh, 570px); }
 .recording-deck {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -279,12 +265,6 @@ body[data-step='mix'] .workbench > :is(.viewer, .mixer) { height: clamp(325px, 4
 .classic-toolbar button { min-height: 26px; padding-inline: 6px; font-size: 11px; }
 .classic-toolbar a { display: inline-flex; align-items: center; min-height: 26px; padding-inline: 4px; white-space: nowrap; font-size: 11px; }
 .classic-panel iframe { width: 100%; height: clamp(470px, 76vh, 900px); border: 0; background: #151719; }
-body[data-dock='on'] .classic-toolbar {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-body[data-dock='on'] .classic-toolbar > span { grid-column: 1 / -1; }
-body[data-dock='on'] .classic-toolbar button { white-space: normal; text-align: left; }
 
 .timeline { margin-top: 7px; }
 .timeline-bar { flex-wrap: wrap; gap: 5px; min-height: 37px; padding-block: 4px; }
@@ -391,35 +371,6 @@ dialog .close { position: absolute; top: 12px; right: 12px; min-height: 27px; pa
 .monitor-theatre .viewer { position: fixed; z-index: 12; inset: 0; display: flex !important; width: 100vw; height: 100dvh !important; border-radius: 0; }
 .theatre main { max-width: none; }
 
-@media (min-width: 1100px) {
-  body[data-dock='on'] main {
-    display: grid;
-    grid-template-columns: minmax(0, 1.78fr) minmax(350px, 1fr);
-    grid-template-rows: auto auto 1fr;
-    column-gap: 7px;
-  }
-  body[data-dock='on'] .projectbar { grid-column: 1 / -1; grid-row: 1; }
-  body[data-dock='on'] .workbench { grid-column: 1; grid-row: 2; }
-  body[data-dock='on'] .timeline { grid-column: 1; grid-row: 3; }
-  body[data-dock='on'] .classic-panel { grid-column: 2; grid-row: 2 / 4; }
-  body[data-dock='on'] .classic-panel iframe { flex: 1; height: 0; min-height: 420px; }
-  body[data-dock='on'][data-step='edit'] .workbench { grid-template-columns: minmax(139px, .78fr) minmax(0, 1.85fr) minmax(150px, .83fr); }
-  body[data-dock='on'][data-step='mix'] .workbench { grid-template-columns: minmax(0, 1fr) minmax(285px, 1fr); }
-  body[data-dock='on'][data-step='edit'][data-focus='monitor'] .workbench { grid-template-columns: minmax(0, 2fr) minmax(155px, 1fr); }
-  body[data-dock='on'] :is(.bin, .viewer) .panel-head { gap: 4px; padding-inline: 6px; }
-  body[data-dock='on'] .bin .panel-head h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  body[data-dock='on'] .transport { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); padding-inline: 6px; gap: 4px; }
-  body[data-dock='on'] .transport > div { gap: 3px; }
-  body[data-dock='on'] .transport button { min-width: 23px; padding-inline: 2px; }
-  body[data-dock='on'] #play { min-width: 29px; }
-  body[data-dock='on'] #timecode { font-size: 11px; }
-}
-
-@media (min-width: 1100px) and (max-width: 1300px) {
-  body[data-dock='on'] .transport { grid-template-columns: minmax(0, 1fr) auto; }
-  body[data-dock='on'] #sequence-duration { display: none; }
-}
-
 @media (max-width: 1110px) {
   .topbar { gap: 11px; padding-inline: 10px; }
   .workspace-tabs > button { padding-inline: 8px; }
@@ -429,44 +380,17 @@ dialog .close { position: absolute; top: 12px; right: 12px; min-height: 27px; pa
   .asset-actions button, .asset-actions a { min-width: 20px; padding-inline: 3px; }
 }
 
-@media (max-width: 1099px) {
-  body[data-dock='on'] .classic-panel { margin-top: 7px; }
-}
-
-@media (max-width: 1000px) {
-  .topbar { grid-template-columns: minmax(0, 1fr) auto; }
-  .workspace-tabs { display: none; }
-  .step-select { display: inline-flex; }
-}
-
 @media (max-width: 820px) {
   main { padding-inline: 10px; }
   .topbar { gap: 9px; padding-inline: 10px; }
   #cloud { max-width: 81px; padding-right: 0; white-space: normal; line-height: 1.1; }
   .workbench { grid-template-columns: minmax(180px,.8fr) minmax(0,1.9fr); gap: 8px; }
   .workbench > .panel { height: clamp(292px, 48vw, 430px); }
-  .workbench > .inspector { grid-column: 1 / -1; height: auto; }
-  body[data-step='media'] .workbench { grid-template-columns: minmax(174px, .85fr) minmax(0, 1.75fr); }
-  body[data-step='media'] .workbench > .panel { height: clamp(305px, 58vw, 435px); }
-  body[data-step='edit'][data-focus='monitor'] .workbench { grid-template-columns: minmax(0, 2.35fr) minmax(170px, 1fr); }
-  body[data-step='edit'][data-focus='monitor'] .workbench > :is(.viewer, .inspector) { height: clamp(325px, 58vw, 485px); }
-  body[data-step='edit'][data-focus='monitor'] .inspector { grid-column: auto; }
-  body[data-step='edit'][data-focus='monitor'] :is(#inspector, .inspector-body) { grid-template-columns: minmax(0, 1fr); max-height: none; }
-  body[data-step='edit'][data-focus='monitor'] .inspector-body .control-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
   #inspector { max-height: 260px; }
   .inspector-body { grid-template-columns: repeat(2,minmax(0,1fr)); align-items: start; }
   .inspector-body h3 { grid-column: 1/-1; }
   .inspector-body .control-grid { grid-column: 1 / -1; grid-template-columns: repeat(auto-fit,minmax(126px,1fr)); }
   .timeline { margin-top: 8px; }
-}
-
-@media (max-width: 680px) {
-  body[data-step='mix'] .workbench { grid-template-columns: minmax(0, 1fr); }
-  body[data-step='mix'] .workbench > .viewer { height: clamp(210px, 53vw, 330px); }
-  body[data-step='mix'] .workbench > .mixer { height: clamp(305px, 61vh, 475px); }
-  .classic-toolbar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .classic-toolbar > span { grid-column: 1 / -1; }
-  .classic-toolbar button { min-height: 34px; white-space: normal; text-align: left; }
 }
 
 @media (max-width: 560px) {
@@ -483,25 +407,9 @@ dialog .close { position: absolute; top: 12px; right: 12px; min-height: 27px; pa
   .project-title input { font-size: 19px; }
   .projectbar :is(button, select) { min-height: 34px; font-size: 11px; padding-inline: 6px; }
   #projects { flex: 1; }
-  #step { min-width: 78px; }
-  .step-select { flex: 1 1 120px; gap: 4px; }
-  .step-select select { flex: 1 1 100px; }
   .workbench { grid-template-columns: minmax(0,1fr); }
   .workbench > .bin { height: 215px; }
   .workbench > .viewer { height: clamp(233px, 65vw, 370px); }
-  .workbench > .inspector { grid-column: 1; }
-  body[data-step='media'] .workbench { grid-template-columns: minmax(0, 1fr); }
-  body[data-step='media'] .workbench > .bin { height: clamp(200px, 34vh, 290px); }
-  body[data-step='media'] .workbench > .viewer { height: clamp(215px, 57vw, 335px); }
-  body[data-step='edit'] .workbench > .bin { display: none; }
-  body[data-step='edit'] #mobile-inspect { display: block; justify-self: start; min-height: 35px; }
-  body[data-step='edit']:not([data-inspector='open']):not(.inspector-open) .inspector { display: none; }
-  body[data-step='edit'] .workbench > .viewer { height: clamp(205px, 56vw, 320px); }
-  body[data-step='edit'][data-focus='monitor'] .workbench { grid-template-columns: minmax(0, 1fr); }
-  body[data-step='edit'][data-focus='monitor'] .workbench > .viewer { height: clamp(235px, 66vw, 395px); }
-  body[data-step='edit'][data-focus='monitor'] .workbench > .inspector { grid-column: 1; height: auto; }
-  body[data-step='edit'][data-focus='monitor'] #inspector { max-height: 260px; }
-  #step-panel { min-height: 230px; }
   .panel-head { min-height: 38px; }
   .asset-icon { width: 26px; height: 26px; }
   .asset-actions button { min-width: 32px; min-height: 30px; }
@@ -536,4 +444,77 @@ dialog .close { position: absolute; top: 12px; right: 12px; min-height: 27px; pa
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; }
+}
+/* Keep the sequence and monitor mounted while the tool panel changes. */
+.topbar { grid-template-columns: minmax(0, 1fr) auto; min-height: 47px; gap: 9px; }
+.top-actions { justify-self: end; }
+.projectbar { min-height: 49px; }
+.project-menu { position: relative; z-index: 12; }
+.project-menu summary { list-style:none; min-height:32px; padding:6px 9px; color:var(--text); background:var(--control); border:1px solid var(--line); cursor:pointer; white-space:nowrap; }
+.project-menu summary::-webkit-details-marker { display:none; }
+.project-actions { position:absolute; z-index:12; right:0; top:calc(100% + 2px); display:grid; width:max-content; min-width:188px; padding:4px; background:var(--surface); border:1px solid var(--line); box-shadow:0 7px 18px #0006; }
+.project-actions button { text-align:left; border:0; background:transparent; }
+.project-actions button:hover { background:var(--control); }
+.toolpanel { display:flex; flex-direction:column; min-width:0; overflow:hidden; }
+.toolpanel > :is(.inspector,.mixer,.classic-panel) { flex:1; min-height:0; min-width:0; overflow:hidden; display:flex; flex-direction:column; }
+.tool-tabs { flex:none; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); background:var(--raised); border-bottom:1px solid var(--line); }
+.tool-tabs button { min-height:33px; padding:0 3px; border:0; border-bottom:2px solid transparent; background:transparent; border-radius:0; color:var(--muted); font-size:11px; }
+.tool-tabs button[aria-current='page'] { border-bottom-color:var(--accent); color:var(--accent); background:#d2eb8d0a; }
+.toolpanel .classic-toolbar { display:flex; min-height:29px; padding:4px 8px; }
+.toolpanel .classic-toolbar strong { color:var(--text); font-size:11px; }
+.toolpanel .classic-panel iframe { display:block; flex:1; width:100%; height:100%; min-height:0; border:0; background:#181a1c; }
+.toolpanel .mixer { overflow:auto; }
+.toolpanel .mix-channels { flex:none; max-height:245px; }
+.channel-processing { padding:7px 8px; border-top:1px solid var(--line); }
+.channel-processing summary { color:var(--accent); cursor:pointer; margin-bottom:5px; }
+.channel-processing > button { min-height:25px; margin-top:4px; }
+.workbench { display:grid; grid-template-columns:minmax(155px,.64fr) minmax(0,2.78fr) minmax(237px,1fr); }
+.workbench > .panel { height:clamp(339px,49vh,620px); }
+body[data-step='classic'] .workbench,
+body[data-step='mix'] .workbench { display:grid; grid-template-columns:minmax(150px,.53fr) minmax(0,1.85fr) minmax(280px,1.16fr); }
+body[data-step='classic'] .workbench > .panel,
+body[data-step='mix'] .workbench > .panel { height:clamp(352px,53vh,682px); }
+body[data-focus='monitor'] .workbench { grid-template-columns:minmax(0,3fr) minmax(220px,1fr); }
+body[data-focus='monitor'] .workbench > .bin { display:none; }
+.film-frame { min-width:0; }
+#source { position:static; display:block; flex:none; border-top:1px solid var(--line); padding:0; }
+.source-controls { display:flex; gap:4px; }
+#source-position { min-width:70px; flex:1; }
+.playback-status { position:absolute; z-index:3; bottom:8px; left:8px; right:8px; width:fit-content; max-width:calc(100% - 16px); padding:5px 8px; color:#f0f0ed; background:#202327ef; border-left:2px solid var(--accent); font-size:11px; }
+.utility { width:min(890px,calc(100vw - 22px)); padding:21px; border-radius:2px; }
+.utility h2 { margin-bottom:4px; }
+.utility #step-panel { min-height:0; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; gap:8px 15px; }
+.utility #step-panel > .step-card { padding:9px 0; }
+.utility .legacy-frame { grid-column:1/-1; width:100%; height:min(72dvh,700px); border:1px solid var(--line); }
+.utility:has(.legacy-frame) { width:min(1030px,calc(100vw - 20px)); }
+.utility:has(.legacy-frame) .step-card { grid-column:1/-1; }
+body:has(.utility[open]) .utility { display:block; }
+
+@media (max-width: 1000px) {
+  .workbench,
+  body[data-step='classic'] .workbench,
+  body[data-step='mix'] .workbench { grid-template-columns:minmax(123px,.66fr) minmax(0,2.3fr) minmax(192px,1fr); }
+  .toolpanel .recording-deck { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .toolpanel .mix-channel-controls { grid-template-columns:minmax(0,1fr) auto auto auto; }
+}
+@media (max-width: 720px) {
+  main { display:flex; flex-direction:column; }
+  main > .workbench,
+  body[data-step='classic'] .workbench,
+  body[data-step='mix'] .workbench { display:contents; }
+  .workbench > .viewer { order:1; }
+  .timeline { order:2; margin-top:6px; }
+  .workbench > .toolpanel { order:3; margin-top:6px; }
+  .workbench > .bin { order:4; margin-top:6px; }
+  .workbench > .panel.viewer { height:clamp(240px,48vw,338px) !important; }
+  .workbench > .panel.bin { height:200px !important; }
+  .workbench > .panel.toolpanel { height:auto !important; min-height:158px; }
+  .workbench > .toolpanel > .classic-panel { min-height:460px; }
+  .toolpanel .inspector-body { max-height:290px; }
+  .toolpanel .mixer { max-height:380px; }
+  .project-title { flex-basis:100%; }
+  .projectbar { flex-wrap:wrap; gap:5px; }
+  .projectbar #projects { min-width:0; flex:1; }
+  .top-actions button { padding-inline:5px; }
+  .utility #step-panel { grid-template-columns:minmax(0,1fr); }
 }

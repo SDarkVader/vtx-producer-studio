@@ -61,6 +61,63 @@ const mix = (value, target, strength) => value + (target - value) * strength;
 const sourceKind = (asset) => asset?.kind ?? asset?.type?.split('/')[0];
 const audioContextClass = () => globalThis.AudioContext ?? globalThis.webkitAudioContext;
 const offlineContextClass = () => globalThis.OfflineAudioContext ?? globalThis.webkitOfflineAudioContext;
+
+class VideoEncoderError extends Error {
+  constructor(error) {
+    super(error?.message || 'The native encoder did not produce a video.', { cause: error });
+  }
+}
+
+function makeVideoTrack(surface, fps) {
+  const modern = globalThis.VideoTrackGenerator;
+  const legacy = globalThis.MediaStreamTrackGenerator;
+  if (globalThis.VideoFrame && (modern || legacy)) {
+    try {
+      const generator = modern ? new modern() : new legacy({ kind: 'video' });
+      const track = generator.track ?? generator;
+      const writer = generator.writable.getWriter();
+      const stream = new MediaStream([track]);
+      let error = null;
+      let sent = 0;
+      return {
+        stream,
+        get error() { return error; },
+        get sent() { return sent; },
+        push() {
+          if (!(writer.desiredSize > 0)) return;
+          const frame = new VideoFrame(surface, {
+            timestamp: Math.round(performance.now() * 1000),
+            duration: Math.round(1000000 / fps),
+          });
+          void writer.write(frame).then(() => { sent += 1; }, (cause) => {
+            error = new VideoEncoderError(cause);
+          }).finally(() => frame.close());
+        },
+        close() {
+          void writer.close().catch(() => {}).finally(() => writer.releaseLock());
+        },
+      };
+    } catch {
+      // Some embedded browsers expose the generator API without an implementation.
+    }
+  }
+
+  let stream = surface.captureStream(0);
+  let track = stream.getVideoTracks()[0];
+  if (typeof track?.requestFrame !== 'function') {
+    track?.stop();
+    stream = surface.captureStream(fps);
+    track = null;
+  }
+  let sent = 0;
+  return {
+    stream,
+    get sent() { return sent; },
+    beforeDraw() { track?.requestFrame(); },
+    push() { sent += 1; },
+    close() {},
+  };
+}
 const keyframeLimits = {
   opacity: [1, 0, 1],
   scale: [1, 0.25, 3],
@@ -248,10 +305,11 @@ function drawSource(context, element, { x, y, width, height }, flip) {
   }
 }
 
-function createPictureRenderer(canvas, suppliedVideo, onDecodeError) {
+function createPictureRenderer(canvas, suppliedVideo, onDecodeError, onBufferState) {
   const context = canvas.getContext('2d', { alpha: false });
   const scratch = document.createElement('canvas');
   const layer = scratch.getContext('2d');
+  const videoHost = canvas.parentElement;
   const decoders = new Map();
   let suppliedOwner = null;
   let latestActiveError = null;
@@ -283,8 +341,9 @@ function createPictureRenderer(canvas, suppliedVideo, onDecodeError) {
       element.playsInline = true;
       element.preload = 'auto';
     }
-    const events = isImage ? ['load', 'error'] : ['loadeddata', 'seeked', 'error'];
-    const decoder = { element, shared, isImage, url: clip.url, events, playPending: false, wanted: false, failed: false };
+    const events = isImage ? ['load', 'error'] : ['loadedmetadata', 'loadeddata', 'canplay', 'seeked', 'error'];
+    const decoder = { element, shared, isImage, url: clip.url, events, playPending: false, wanted: false,
+      failed: false, hadFrame: false, manual: false, retried: false };
     decoder.changed = (event) => {
       if (event.type === 'error') decoder.failed = true;
       repaintSoon();
@@ -292,6 +351,11 @@ function createPictureRenderer(canvas, suppliedVideo, onDecodeError) {
     for (const event of events) element.addEventListener(event, decoder.changed);
     if (shared) suppliedOwner = decoder;
     decoders.set(clip.id, decoder);
+    if (!isImage && !shared && videoHost) {
+      element.setAttribute('aria-hidden', 'true');
+      element.style.cssText = 'position:absolute;inset:0;width:8px;height:8px;opacity:.01;pointer-events:none';
+      videoHost.append(element);
+    }
     element.src = clip.url;
     return decoder;
   }
@@ -303,37 +367,84 @@ function createPictureRenderer(canvas, suppliedVideo, onDecodeError) {
     if (!isImage) element.pause();
     element.removeAttribute('src');
     if (!isImage) element.load();
+    if (!isImage && !shared && videoHost) element.remove();
     if (shared) suppliedOwner = null;
     decoders.delete(id);
+  }
+
+  function requestPlay(decoder, priming = false) {
+    const { element } = decoder;
+    if (decoder.playPending || decoder.manual || !element.paused) return;
+    decoder.playPending = true;
+    decoder.priming = priming;
+    Promise.resolve(element.play()).then(() => {
+      if (!decoder.wanted && (!decoder.shared || suppliedOwner === decoder)) element.pause();
+    }, (error) => {
+      if (error?.name !== 'AbortError') decoder.manual = true;
+    }).finally(() => {
+      decoder.playPending = false;
+      decoder.priming = false;
+    });
+  }
+
+  function prime(picture, time) {
+    for (const clip of picture) {
+      if (clip.kind !== 'video' || time < clip.start || time >= clip.start + clip.duration) continue;
+      const decoder = load(clip);
+      if (decoder && !decoder.failed) requestPlay(decoder, true);
+    }
+  }
+
+  function rememberFrame(decoder) {
+    const { element } = decoder;
+    if (!element.videoWidth || !element.videoHeight || decoder.frameTime === element.currentTime) return;
+    const saved = decoder.frame ??= document.createElement('canvas');
+    const scale = Math.min(1, canvas.width / element.videoWidth, canvas.height / element.videoHeight);
+    const width = Math.max(1, Math.round(element.videoWidth * scale));
+    const height = Math.max(1, Math.round(element.videoHeight * scale));
+    if (saved.width !== width) saved.width = width;
+    if (saved.height !== height) saved.height = height;
+    saved.getContext('2d')?.drawImage(element, 0, 0, width, height);
+    decoder.frameTime = element.currentTime;
   }
 
   function sync(decoder, sourceTime, playing, rate) {
     const { element, isImage } = decoder;
     if (isImage) return element.complete && element.naturalWidth > 0;
-    if (element.readyState < 1) return false;
-    if (element.playbackRate !== rate) element.playbackRate = rate;
+    if (element.readyState < 1) return Boolean(decoder.frame);
+    if (element.playbackRate !== rate) {
+      try { element.playbackRate = rate; } catch { decoder.manual = true; }
+    }
     const atEnd = Number.isFinite(element.duration) && sourceTime >= element.duration - 0.015;
     const target = atEnd ? Math.max(0, element.duration - 0.015) : sourceTime;
     decoder.wanted = playing && !atEnd;
+    if (decoder.manual) {
+      if (!element.paused) element.pause();
+      if (element.readyState >= 2 && !element.seeking) {
+        rememberFrame(decoder);
+        decoder.hadFrame = true;
+      }
+      if (Math.abs(element.currentTime - target) > (playing ? 0.024 : 0.012) && !element.seeking) {
+        element.currentTime = target;
+      }
+      return Boolean(decoder.frame);
+    }
     const tolerance = playing && !element.paused ? Math.max(0.065, 0.13 * rate) : 0.012;
     if (Math.abs(element.currentTime - target) > tolerance && !element.seeking) {
       element.currentTime = target;
     }
-    if (decoder.wanted && element.paused && !decoder.playPending) {
-      decoder.playPending = true;
-      Promise.resolve(element.play()).catch(() => {}).finally(() => {
-        decoder.playPending = false;
-        if (!decoder.wanted && (!decoder.shared || suppliedOwner === decoder)) element.pause();
-      });
-    }
-    if (!decoder.wanted && !element.paused) element.pause();
-    return element.readyState >= 2 && (playing || !element.seeking);
+    if (decoder.wanted) requestPlay(decoder);
+    if (!decoder.wanted && !decoder.priming && !element.paused) element.pause();
+    const ready = element.readyState >= 2 && (playing || !element.seeking);
+    decoder.hadFrame ||= ready;
+    return ready;
   }
 
   function draw(decoder, clip, visual, opacity) {
-    const { element, isImage } = decoder;
-    const sourceWidth = isImage ? element.naturalWidth : element.videoWidth;
-    const sourceHeight = isImage ? element.naturalHeight : element.videoHeight;
+    const { element, isImage, frame } = decoder;
+    const sourceWidth = frame?.width ?? (isImage ? element.naturalWidth : element.videoWidth);
+    const sourceHeight = frame?.height ?? (isImage ? element.naturalHeight : element.videoHeight);
+    const drawable = frame ?? element;
     if (!sourceWidth || !sourceHeight || !opacity) return;
     const scale = Math.min(canvas.width / sourceWidth, canvas.height / sourceHeight) * visual.scale;
     const width = sourceWidth * scale;
@@ -346,7 +457,7 @@ function createPictureRenderer(canvas, suppliedVideo, onDecodeError) {
     context.save();
     context.globalAlpha = opacity;
     if (!preset || clip.look === 'original' || !strength) {
-      drawSource(context, element, box, clip.flip);
+      drawSource(context, drawable, box, clip.flip);
       context.restore();
       return;
     }
@@ -357,7 +468,7 @@ function createPictureRenderer(canvas, suppliedVideo, onDecodeError) {
       const [brightness, contrast, saturation] = preset.filter.map((amount) => mix(1, amount, strength));
       layer.filter = 'brightness(' + brightness + ') contrast(' + contrast + ') saturate(' + saturation + ')';
     }
-    drawSource(layer, element, box, clip.flip);
+    drawSource(layer, drawable, box, clip.flip);
     layer.restore();
     layer.save();
     drawGrade(layer, box, preset, strength);
@@ -383,12 +494,11 @@ function createPictureRenderer(canvas, suppliedVideo, onDecodeError) {
       scratch.width = canvas.width;
       scratch.height = canvas.height;
     }
-    context.fillStyle = '#080911';
-    context.fillRect(0, 0, canvas.width, canvas.height);
     const retained = new Set();
     const visible = [];
     let decodeError = null;
     let activeError = null;
+    let waitingForFrame = false;
     for (const clip of picture) {
       const elapsed = time - clip.start;
       if (elapsed < -1 || elapsed >= clip.duration + 0.4) continue;
@@ -396,6 +506,12 @@ function createPictureRenderer(canvas, suppliedVideo, onDecodeError) {
       if (!decoder) continue;
       retained.add(clip.id);
       const isActive = elapsed >= 0 && elapsed < clip.duration;
+      if (!decoder.isImage && (decoder.failed || decoder.element.error) && decoder.hadFrame && !decoder.retried) {
+        decoder.retried = true;
+        decoder.manual = true;
+        decoder.failed = false;
+        decoder.element.load();
+      }
       if (decoder.failed || decoder.element.error) {
         const message = 'This browser could not play ' + (clip.asset?.name ?? 'a source picture') + '.';
         decodeError ??= message;
@@ -403,6 +519,7 @@ function createPictureRenderer(canvas, suppliedVideo, onDecodeError) {
         continue;
       }
       const ready = sync(decoder, clip.in + clamp(elapsed, 0, clip.duration) * clip.rate, playing && isActive, clip.rate);
+      if (!ready && isActive) waitingForFrame = true;
       if (ready && isActive) {
         const visual = clip.animation ? valuesAt(clip.animation, elapsed) : clip;
         visible.push({ clip, decoder, visual, opacity: envelope(clip, elapsed) * visual.opacity });
@@ -410,6 +527,11 @@ function createPictureRenderer(canvas, suppliedVideo, onDecodeError) {
     }
     for (const [id, decoder] of decoders) {
       if (!retained.has(id)) release(id, decoder);
+    }
+    onBufferState?.(waitingForFrame);
+    if (visible.length || !waitingForFrame) {
+      context.fillStyle = '#080911';
+      context.fillRect(0, 0, canvas.width, canvas.height);
     }
     // Upper timeline lanes appear above lower ones. Later clips win when a lane overlaps itself.
     visible.sort((a, b) => b.clip.track.index - a.clip.track.index || a.clip.start - b.clip.start);
@@ -464,7 +586,7 @@ function createPictureRenderer(canvas, suppliedVideo, onDecodeError) {
     for (const [id, decoder] of decoders) release(id, decoder);
   }
 
-  return { render, prepare, destroy };
+  return { render, prime, prepare, destroy };
 }
 
 const impulses = new WeakMap();
@@ -593,12 +715,46 @@ function makeMixer(context, destination) {
   }
 
   function trackOutput(track) {
-    if (!tracks.has(track.id)) {
-      const input = volume(track.gain);
-      pan(input, track.pan).connect(master);
-      tracks.set(track.id, input);
+    if (tracks.has(track.id)) return tracks.get(track.id);
+    const input = volume(1);
+    let output = input;
+    const processing = track.processing ?? {};
+    const highPass = clamp(number(processing.highPass), 0, 240);
+    if (highPass) output = filter(output, 'highpass', highPass);
+    for (const [field, type, frequency] of [
+      ['low', 'lowshelf', 120],
+      ['mids', 'peaking', 1600],
+      ['high', 'highshelf', 7500],
+    ]) {
+      const gain = clamp(number(processing[field]), -18, 18);
+      if (gain) output = filter(output, type, frequency, gain, 0.95);
     }
-    return tracks.get(track.id);
+    const ratio = clamp(number(processing.ratio, 1), 1, 12);
+    if (ratio > 1) {
+      const compressor = retain(context.createDynamicsCompressor());
+      compressor.threshold.value = clamp(number(processing.threshold, -18), -60, 0);
+      compressor.ratio.value = ratio;
+      compressor.knee.value = 12;
+      compressor.attack.value = 0.008;
+      compressor.release.value = 0.15;
+      output.connect(compressor);
+      output = compressor;
+    }
+    const fader = volume(track.gain);
+    output.connect(fader);
+    pan(fader, track.pan).connect(master);
+    tracks.set(track.id, input);
+    return input;
+  }
+
+  function connectClip(clip, source, position, until, when) {
+    const fades = volume(0);
+    setEnvelope(fades.gain, clip, position, until, when);
+    const input = volume(clip.gain);
+    setAutomation(input.gain, clip.animation?.gain, position, until, when);
+    source.connect(fades).connect(input);
+    pan(applyEffect(input, clip), clip.pan).connect(trackOutput(clip.track));
+    return fades;
   }
 
   function schedule(clip, buffer, startAt, clockStart) {
@@ -609,15 +765,19 @@ function makeMixer(context, destination) {
     const source = retain(context.createBufferSource());
     source.buffer = clip.reverse ? reverseBuffer(context, buffer) : buffer;
     source.playbackRate.value = clip.rate;
-    const fades = volume(1);
-    setEnvelope(fades.gain, clip, position, until, when);
-    const input = volume(clip.gain);
-    setAutomation(input.gain, clip.animation?.gain, position, until, when);
-    source.connect(fades).connect(input);
-    pan(applyEffect(input, clip), clip.pan).connect(trackOutput(clip.track));
+    connectClip(clip, source, position, until, when);
     const offset = clip.reverse ? Math.max(0, buffer.duration - clip.in - until * clip.rate) : clip.in;
     source.start(when, offset + position * clip.rate, (until - position) * clip.rate);
     voices.push(source);
+  }
+
+  function connectStream(clip, source, startAt, clockStart) {
+    const position = Math.max(0, startAt - clip.start);
+    if (position >= clip.duration) return () => {};
+    const when = clockStart + Math.max(0, clip.start - startAt);
+    const fades = connectClip(clip, source, position, clip.duration, when);
+    fades.gain.setValueAtTime(0, when + clip.duration - position + 0.001);
+    return () => source.disconnect(fades);
   }
 
   function stop() {
@@ -627,7 +787,104 @@ function makeMixer(context, destination) {
     for (const node of nodes) node.disconnect();
   }
 
-  return { schedule, stop };
+  return { schedule, connectStream, stop };
+}
+
+const isAudible = (clip) => clip.track.gain > 0 && clip.asset?.hasAudio !== false
+  && (clip.animation ? clip.animation.gain.some(([, value]) => value > 0) : clip.gain > 0);
+const shouldStream = (clip) => clip.kind === 'video' || (!clip.reverse && clip.asset?.size >= 32 * 1024 * 1024);
+
+function createStreamingDeck(context, onError) {
+  const sources = new Map();
+
+  function stage(clip) {
+    const url = clip.asset?.audioUrl || clip.url;
+    const previous = sources.get(clip.id);
+    if (previous?.url === url) return previous;
+    if (previous) remove(clip.id, previous);
+    if (!url) return null;
+    const element = document.createElement('audio');
+    element.crossOrigin = 'anonymous';
+    element.preload = 'auto';
+    try { element.playbackRate = clip.rate; } catch { /* Use the native supported rate. */ }
+    element.preservesPitch = false;
+    const node = context.createMediaElementSource(element);
+    const source = { element, node, url, priming: false, pending: false, wanted: false,
+      disconnect: null, failed: false };
+    element.addEventListener('error', () => {
+      if (sources.get(clip.id) !== source || source.failed) return;
+      source.failed = true;
+      if (clip.kind === 'audio' || clip.asset?.hasAudio === true) {
+        onError?.('Could not stream audio from ' + (clip.asset?.name || 'this file') + '.');
+      }
+    });
+    sources.set(clip.id, source);
+    element.src = url;
+    return source;
+  }
+
+  function remove(id, source) {
+    sources.delete(id);
+    source.wanted = false;
+    source.element.pause();
+    source.element.removeAttribute('src');
+    source.element.load();
+    source.disconnect?.();
+  }
+
+  function request(source, priming = false) {
+    if (source.failed || source.pending || !source.element.paused) return;
+    source.pending = true;
+    source.priming = priming;
+    Promise.resolve(source.element.play()).then(() => {
+      if (!source.wanted) source.element.pause();
+    }, (error) => {
+      if (error?.name !== 'AbortError') source.failed = true;
+    }).finally(() => {
+      source.pending = false;
+      source.priming = false;
+    });
+  }
+
+  function prime(clips, time) {
+    for (const clip of clips) {
+      if (time < clip.start || time >= clip.start + clip.duration) continue;
+      const source = stage(clip);
+      if (source) request(source, true);
+    }
+  }
+
+  function advance(clips, time, playing, mixer, scheduledTime) {
+    const current = new Set();
+    for (const clip of clips) {
+      const elapsed = time - clip.start;
+      if (elapsed < -2 || elapsed >= clip.duration) continue;
+      const source = stage(clip);
+      if (!source) continue;
+      current.add(clip.id);
+      if (source.failed) continue;
+      if (!source.disconnect) source.disconnect = mixer.connectStream(clip, source.node, time, scheduledTime);
+      const { element } = source;
+      const target = clip.in + Math.max(0, elapsed) * clip.rate;
+      const atEnd = Number.isFinite(element.duration) && target >= element.duration - 0.01;
+      source.wanted = playing && elapsed >= 0 && !atEnd;
+      if (element.readyState && !element.seeking
+          && Math.abs(element.currentTime - target) > (element.paused ? 0.015 : Math.max(0.06, 0.12 * clip.rate))) {
+        element.currentTime = atEnd ? Math.max(0, element.duration - 0.01) : target;
+      }
+      if (source.wanted) request(source);
+      else if (!source.priming && !element.paused) element.pause();
+    }
+    for (const [id, source] of sources) {
+      if (!current.has(id)) remove(id, source);
+    }
+  }
+
+  function stop() {
+    for (const [id, source] of sources) remove(id, source);
+  }
+
+  return { prime, advance, stop };
 }
 
 function encodeWave(buffer) {
@@ -678,19 +935,27 @@ function encodeWave(buffer) {
 export function createMediaEngine({
   video, canvas, onTime = () => {}, onState = () => {}, getProject, getAssets, resolveUrl,
 }) {
-  const picture = createPictureRenderer(canvas, video, notify);
+  const picture = createPictureRenderer(canvas, video, notify, (value) => {
+    if (frameWaiting === value) return;
+    frameWaiting = value;
+    notify();
+  });
   const decoded = new Map();
   let decoder;
   let context;
   let mixer;
+  let liveStreams;
   let transport;
   let recorderCleanup;
   let timer = 0;
   let current = 0;
   let pending = 0;
   let playing = false;
+  let frameWaiting = false;
+  let starting = false;
   let exporting = false;
   let destroyed = false;
+  let mediaWarning = null;
 
   const read = () => snapshot(getProject(), getAssets(), resolveUrl);
   const liveContext = () => {
@@ -701,7 +966,14 @@ export function createMediaEngine({
   };
 
   function notify(error = null) {
-    if (!destroyed) onState({ playing, exporting, error, duration: transport?.project.duration ?? read().duration });
+    if (!destroyed) onState({ playing, exporting, buffering: starting || frameWaiting, error, mediaWarning,
+      duration: transport?.project.duration ?? read().duration });
+  }
+
+  function reportWarning(message) {
+    if (mediaWarning === message) return;
+    mediaWarning = message;
+    notify(message);
   }
 
   function setTime(time) {
@@ -710,30 +982,35 @@ export function createMediaEngine({
   }
 
   function decode(clip) {
-    if (!clip.url) return Promise.reject(new Error('Media is unavailable for ' + (clip.asset?.name ?? 'a clip') + '.'));
-    if (decoded.has(clip.url)) return decoded.get(clip.url);
+    const url = clip.asset?.audioUrl || clip.url;
+    const size = clip.asset?.audioUrl ? clip.asset.audioSize : clip.asset?.size;
+    if (!url) return Promise.reject(new Error('Media is unavailable for ' + (clip.asset?.name ?? 'a clip') + '.'));
+    if (size > 512 * 1024 * 1024) {
+      return Promise.reject(new Error('This file is too large to decode into one audio buffer.'));
+    }
+    if (decoded.has(url)) return decoded.get(url);
     const task = (async () => {
       const OfflineAudio = offlineContextClass();
       decoder ??= OfflineAudio ? new OfflineAudio(2, 1, sampleRate) : liveContext();
-      const response = await fetch(clip.url);
+      const response = await fetch(url);
       if (!response.ok) throw new Error('The media could not be loaded (HTTP ' + response.status + ').');
       return decoder.decodeAudioData(await response.arrayBuffer());
     })();
-    decoded.set(clip.url, task);
-    task.catch(() => decoded.delete(clip.url));
+    decoded.set(url, task);
+    task.catch(() => decoded.delete(url));
     return task;
   }
 
   async function prepareAudio(clips, onWarning) {
     // Decode once for repeated uses of the same media. Some video files contain no audio stream.
-    const audible = clips.filter((clip) => clip.track.gain > 0 && clip.asset?.hasAudio !== false
-      && (clip.animation ? clip.animation.gain.some(([, value]) => value > 0) : clip.gain > 0));
+    const audible = clips.filter(isAudible);
     const results = await Promise.allSettled(audible.map(async (clip) => ({ clip, buffer: await decode(clip) })));
     const audio = [];
     const unsupportedAudio = [];
     for (const [index, result] of results.entries()) {
       if (result.status === 'fulfilled') audio.push(result.value);
-      else if (audible[index].kind === 'audio' || !audible[index].url || audible[index].asset?.hasAudio === true) {
+      else if (audible[index].kind === 'audio' || !audible[index].url || audible[index].asset?.hasAudio === true
+          || audible[index].asset?.audioUrl || audible[index].asset?.size > 512 * 1024 * 1024) {
         unsupportedAudio.push(audible[index].asset?.name ?? audible[index].asset?.label ?? 'an audio source');
       }
     }
@@ -746,19 +1023,40 @@ export function createMediaEngine({
   }
 
   function renderVideo() {
-    const next = read().picture;
-    if (transport) transport.picture = next;
-    picture.render({ picture: next, time: current, playing: Boolean(transport?.started) });
+    const next = read();
+    if (transport) {
+      transport.picture = next.picture;
+      transport.streamed = next.sound.filter((clip) => isAudible(clip) && shouldStream(clip));
+      transport.buffered = next.sound.filter((clip) => isAudible(clip) && !shouldStream(clip));
+    }
+    picture.render({ picture: next.picture, time: current, playing: Boolean(transport?.started) });
   }
 
   function stopPlayback() {
     pending += 1;
     if (timer) cancelAnimationFrame(timer);
     timer = 0;
+    liveStreams?.stop();
+    liveStreams = null;
     mixer?.stop();
     mixer = null;
     transport = null;
     playing = false;
+    starting = false;
+  }
+
+  function queueBuffered(active, time) {
+    for (const clip of active.buffered) {
+      if (clip.start > time + 3 || clip.start + clip.duration <= time || active.queued.has(clip.id)) continue;
+      active.queued.add(clip.id);
+      void decode(clip).then((buffer) => {
+        if (transport !== active || destroyed) return;
+        const at = Math.max(context.currentTime + 0.01, active.clockStart);
+        mixer.schedule(clip, buffer, active.from + at - active.clockStart, at);
+      }).catch(() => {
+        if (transport === active) reportWarning('Could not decode ' + (clip.asset?.name ?? 'an audio source') + '.');
+      });
+    }
   }
 
   function advance() {
@@ -787,6 +1085,8 @@ export function createMediaEngine({
       return;
     }
     picture.render({ picture: active.picture, time, playing: started });
+    liveStreams?.advance(active.streamed, time, started, mixer, Math.max(clockStart, context.currentTime));
+    queueBuffered(active, time);
     timer = requestAnimationFrame(advance);
   }
 
@@ -794,6 +1094,7 @@ export function createMediaEngine({
     if (exporting || destroyed) return;
     if (playing && time == null) return;
     stopPlayback();
+    mediaWarning = null;
     const generation = pending;
     const project = read();
     const target = clamp(number(time, current), 0, project.duration);
@@ -806,19 +1107,32 @@ export function createMediaEngine({
     }
     try {
       const audio = liveContext();
-      let warning = null;
-      const canPlayPicture = project.picture.some((clip) => clip.url);
-      const [, audioSources] = await Promise.all([
-        audio.resume(), prepareAudio(project.sound.filter((clip) => clip.start + clip.duration > from),
-          canPlayPicture ? (message) => { warning = message; } : undefined),
-      ]);
+      const resume = audio.resume();
+      picture.prime(project.picture, from);
+      const audible = project.sound.filter(isAudible);
+      const streamed = audible.filter(shouldStream);
+      const buffered = audible.filter((clip) => !shouldStream(clip));
+      const streams = createStreamingDeck(audio, reportWarning);
+      liveStreams = streams;
+      streams.prime(streamed, from);
+      starting = true;
+      notify();
+      const first = buffered.filter((clip) => clip.start <= from + 0.5 && clip.start + clip.duration > from);
+      const preroll = new Promise((resolve) => {
+        const limit = setTimeout(resolve, 550);
+        void prepareAudio(first, (message) => {
+          if (generation === pending) reportWarning(message);
+        }).finally(() => { clearTimeout(limit); resolve(); });
+      });
+      await Promise.all([resume, preroll]);
       if (generation !== pending || destroyed) return;
       const clockStart = audio.currentTime + 0.045;
       mixer = makeMixer(audio, audio.destination);
-      for (const { clip, buffer } of audioSources) mixer.schedule(clip, buffer, from, clockStart);
-      transport = { project, picture: read().picture, from, clockStart, onStart, started: false };
+      transport = { project, picture: read().picture, from, clockStart, onStart, streamed, buffered,
+        queued: new Set(), started: false };
       playing = true;
-      notify(warning);
+      starting = false;
+      notify();
       advance();
     } catch (error) {
       if (generation !== pending || destroyed) return;
@@ -844,7 +1158,7 @@ export function createMediaEngine({
 
   async function extractAudio(asset, { in: start = 0, duration } = {}) {
     if (destroyed) throw new Error('The media engine is closed.');
-    const url = asset && resolveUrl(asset);
+    const url = asset && (asset.audioUrl || resolveUrl(asset));
     if (!url || !['audio', 'video'].includes(sourceKind(asset))) {
       throw new Error('Select an available audio or video file.');
     }
@@ -911,8 +1225,34 @@ export function createMediaEngine({
     }
   }
 
-  async function exportVideo({ width = 1280, height = 720, fps = 30, format = 'auto' } = {}) {
+  async function exportVideo(options = {}) {
     if (destroyed || exporting) throw new Error('The media engine is busy.');
+    const Recorder = globalThis.MediaRecorder;
+    const generator = globalThis.VideoFrame && (globalThis.VideoTrackGenerator || globalThis.MediaStreamTrackGenerator);
+    if (!Recorder || (!generator && !globalThis.HTMLCanvasElement?.prototype.captureStream)) {
+      throw new Error('Video export is unavailable in this browser.');
+    }
+    const requested = options.format === 'mp4' || options.format === 'webm' ? options.format : null;
+    const types = outputTypes.filter((type) => (!requested || type.startsWith('video/' + requested))
+      && Recorder.isTypeSupported?.(type));
+    if (!types.length && requested) {
+      throw new Error(requested.toUpperCase() + ' export is unavailable in this browser. Choose Auto or another format.');
+    }
+    if (!types.length) types.push(undefined);
+    let lastError;
+    for (const mimeType of types) {
+      try {
+        return await recordVideo(options, mimeType, Recorder);
+      } catch (error) {
+        if (!(error instanceof VideoEncoderError)) throw error;
+        lastError = error;
+      }
+    }
+    const format = requested ? requested.toUpperCase() : 'Video';
+    throw new Error(format + ' encoding failed in this browser. ' + lastError?.message, { cause: lastError });
+  }
+
+  async function recordVideo({ width = 1280, height = 720, fps = 30 }, mimeType, Recorder) {
     const project = read();
     if (!project.duration || !project.picture.length) throw new Error('Add a video clip before exporting a sequence.');
     if (project.picture.some((clip) => !clip.url)) throw new Error('Reconnect missing video before exporting.');
@@ -920,54 +1260,84 @@ export function createMediaEngine({
     surface.width = Math.round(clamp(number(width, 1280), 16, 3840));
     surface.height = Math.round(clamp(number(height, 720), 16, 2160));
     const framesPerSecond = clamp(number(fps, 30), 1, 60);
-    const Recorder = globalThis.MediaRecorder;
-    if (!surface.captureStream || !Recorder) throw new Error('Video export is unavailable in this browser.');
-    const requested = format === 'mp4' || format === 'webm' ? format : null;
-    const mimeType = outputTypes.find((type) => (!requested || type.startsWith('video/' + requested)) && Recorder.isTypeSupported?.(type));
-    if (requested && !mimeType) throw new Error(requested.toUpperCase() + ' export is unavailable in this browser. Choose Auto or another format.');
+    const exportHost = document.createElement('div');
+    exportHost.setAttribute('aria-hidden', 'true');
+    const dialog = document.querySelector('dialog[open]:last-of-type');
+    exportHost.style.cssText = dialog
+      ? 'position:relative;width:100%;max-height:260px;margin-top:12px;overflow:hidden;pointer-events:none'
+      : 'position:fixed;right:0;bottom:0;width:8px;height:8px;overflow:hidden;opacity:.01;pointer-events:none';
+    surface.style.cssText = 'display:block;width:100%;max-height:260px;object-fit:contain';
+    exportHost.append(surface);
+    (dialog ?? document.body).append(exportHost);
     const renderer = createPictureRenderer(surface);
     const audio = liveContext();
     const resume = audio.resume();
+    renderer.prime(project.picture, 0);
+    const audible = project.sound.filter(isAudible);
+    const streamed = audible.filter(shouldStream);
+    let streamError;
+    const streams = createStreamingDeck(audio, (message) => { streamError = message; });
+    streams.prime(streamed, 0);
     pause();
     exporting = true;
     notify();
     let failure = null;
     let capture;
+    let frames;
     let recording;
     let mixdown;
     let exportFrame = 0;
     try {
-      const [, sources] = await Promise.all([resume, prepareAudio(project.sound), renderer.prepare(project.picture)]);
+      const [, sources] = await Promise.all([resume,
+        prepareAudio(audible.filter((clip) => !shouldStream(clip))), renderer.prepare(project.picture)]);
       if (destroyed) throw new Error('Export was cancelled.');
       const destination = audio.createMediaStreamDestination();
       mixdown = makeMixer(audio, destination);
-      capture = surface.captureStream(framesPerSecond);
+      frames = makeVideoTrack(surface, framesPerSecond);
+      capture = frames.stream;
       for (const streamTrack of destination.stream.getAudioTracks()) capture.addTrack(streamTrack);
-      recording = new Recorder(capture, mimeType ? { mimeType } : undefined);
+      try {
+        recording = new Recorder(capture, mimeType ? { mimeType } : undefined);
+      } catch (error) {
+        throw new VideoEncoderError(error);
+      }
       const firstError = renderer.render({ picture: project.picture, time: 0, playing: false });
       if (firstError) throw new Error(firstError);
       const blob = await new Promise((resolve, reject) => {
         const parts = [];
         recording.ondataavailable = ({ data }) => { if (data.size) parts.push(data); };
         recording.onstop = () => {
-          if (!parts.length) reject(new Error('The browser did not produce a video file.'));
+          if (!parts.length) reject(new VideoEncoderError());
           else resolve(new Blob(parts, { type: recording.mimeType || parts[0].type || 'video/webm' }));
         };
-        recording.onerror = (event) => reject(event.error ?? new Error('The video recorder stopped unexpectedly.'));
+        recording.onerror = (event) => reject(new VideoEncoderError(event.error));
         recorderCleanup = () => reject(new Error('Export was cancelled.'));
-        recording.start(1000);
+        try {
+          recording.start(1000);
+        } catch (error) {
+          reject(new VideoEncoderError(error));
+          return;
+        }
         const start = audio.currentTime + 0.045;
         for (const { clip, buffer } of sources) mixdown.schedule(clip, buffer, 0, start);
         function frame() {
           try {
             const time = Math.max(0, audio.currentTime - start);
+            if (frames.error) throw frames.error;
+            if (streamError) throw new Error(streamError);
             if (time >= project.duration) {
+              if (frames.sent < Math.min(3, Math.floor(project.duration * framesPerSecond / 2))) {
+                throw new VideoEncoderError(new Error('The browser did not deliver enough video frames.'));
+              }
               if (recording.state !== 'inactive') recording.stop();
               return;
             }
+            frames.beforeDraw?.();
             const error = renderer.render({ picture: project.picture, time, playing: audio.currentTime >= start });
             if (error) throw new Error(error);
-            exportFrame = requestAnimationFrame(frame);
+            streams.advance(streamed, time, audio.currentTime >= start, mixdown, Math.max(start, audio.currentTime));
+            frames.push();
+            exportFrame = setTimeout(frame, 1000 / framesPerSecond);
           } catch (error) {
             reject(error);
           }
@@ -976,14 +1346,17 @@ export function createMediaEngine({
       });
       return blob;
     } catch (error) {
-      failure = error.message;
+      failure = error instanceof VideoEncoderError ? null : error.message;
       throw error;
     } finally {
       recorderCleanup = null;
-      if (exportFrame) cancelAnimationFrame(exportFrame);
+      if (exportFrame) clearTimeout(exportFrame);
       if (recording && recording.state !== 'inactive') recording.stop();
+      frames?.close();
       for (const streamTrack of capture?.getTracks() ?? []) streamTrack.stop();
       renderer.destroy();
+      exportHost.remove();
+      streams.stop();
       mixdown?.stop();
       exporting = false;
       notify(failure);

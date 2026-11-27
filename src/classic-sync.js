@@ -34,6 +34,7 @@
   let refreshing;
   let reloading = false;
   let commandQueue = Promise.resolve();
+  let rackPlaying = false;
   let projectTimer;
   let lastRefresh = 0;
   let lastSerialized = JSON.stringify(makeProject(collect()));
@@ -71,6 +72,7 @@
     $('cloudSummary').textContent = conflict ? 'Choose a version' : pendingIds.size ? `${pendingIds.size} pending` :
       projectStatus === 'Saved' && mediaStatus.startsWith('Ready') ? 'Synced' : 'Sync status';
     $('cloudConflict').hidden = !conflict;
+    if (CLASSIC_RACK) $('rackMediaStatus').textContent = projectStatus === 'Saved' ? mediaStatus : `${projectStatus}. ${mediaStatus}.`;
   }
 
   async function request(path, options = {}) {
@@ -492,14 +494,19 @@
     say('Rendering WAV mix…', 60000);
     const rendered = await renderArr({ to, tail });
     const wav = encodeWav(rendered, wavBits());
-    const assetId = 'classic-mix-' + crypto.randomUUID();
     const date = new Date().toISOString().replace(/[:.]/g, '-');
+    const asset = await storeRenderedAsset(fileBase() + ' mix ' + date + '.wav', wav, rendered.duration, 'classic-mixes');
+    return { assetIds: [asset.id] };
+  }
+
+  async function storeRenderedAsset(name, wav, duration, group) {
+    const assetId = 'sound-' + crypto.randomUUID();
     const { asset } = await (await import('/upload.mjs')).uploadMedia(assetId, wav,
-      {type:'audio/wav',name:fileBase() + ' mix ' + date + '.wav',group:'classic-mixes',duration:rendered.duration});
-    if (!isAudioAsset(asset)) throw new Error('The studio did not save the WAV mix.');
+      { type: 'audio/wav', name, group, duration });
+    if (!isAudioAsset(asset)) throw new Error('The studio did not save the rendered WAV.');
     assets.set(asset.id, asset);
     updateCatalog();
-    return { assetIds: [asset.id] };
+    return asset;
   }
 
   function sendToFilm(buttonId, mode, prepare) {
@@ -535,7 +542,7 @@
   }
 
   function connectFilm() {
-    if (!CLASSIC_EMBED || CLASSIC_BAD_PROJECT) return;
+    if (!CLASSIC_EMBED || CLASSIC_BAD_PROJECT || CLASSIC_RACK) return;
     $('classicBridge').hidden = false;
     sendToFilm('classicSendTracks', 'arrangement', arrangementForFilm);
     sendToFilm('classicSendMix', 'assets', mixForFilm);
@@ -548,6 +555,75 @@
       commandQueue = commandQueue.then(() => acceptCommand(event.data));
     });
     catalogReady.then(() => { if (!reloading) post('vtx-classic:ready'); });
+  }
+
+  function rackPlacement(asset, mode) {
+    post('vtx-rack:place', { assetId: asset.id, name: asset.name, mode });
+    say(`Sent ${asset.name} to the timeline.`);
+  }
+
+  async function placeRackSource(kind, file) {
+    if (!file) throw new Error('Choose audio to add to the timeline.');
+    await catalogReady;
+    const assetId = file.assetId || await stageMedia(kind, file);
+    await flushMedia();
+    const asset = assets.get(assetId);
+    if (!asset) throw new Error('This source needs to finish syncing first.');
+    rackPlacement(asset, 'source');
+  }
+
+  async function placeRackRender(name, wav, duration) {
+    await catalogReady;
+    const asset = await storeRenderedAsset(name, wav, duration, 'designed-audio');
+    rackPlacement(asset, 'rendered');
+  }
+
+  function stopRackAudition() {
+    setRackAudible(false);
+    player.pause();
+    stopAllVehicle();
+    stopAllPads();
+    for (const handle of [...running.values()]) stopHandle(handle, 0.02);
+  }
+
+  function updateRackState(message) {
+    const playing = Boolean(message.playing);
+    if (playing && !rackPlaying) stopRackAudition();
+    rackPlaying = playing;
+    const clock = $('rackClock');
+    const millis = Math.round(Math.max(0, numeric(message.time)) * 1000);
+    clock.textContent = `${String(Math.floor(millis / 60000)).padStart(2, '0')}:${String(Math.floor(millis / 1000) % 60).padStart(2, '0')}.${String(millis % 1000).padStart(3, '0')}`;
+    clock.title = message.selectedTrackId ? 'Current timeline position, with a track selected' : 'Current timeline position';
+  }
+
+  function connectRack() {
+    if (!CLASSIC_RACK || CLASSIC_BAD_PROJECT) return;
+    $('rackHeader').hidden = false;
+    $('rackShared').append($('cloudConflict'), $('cloudShared'));
+    $('cloudSharedSong').textContent = 'Use in radio';
+    $('cloudSharedTake').textContent = 'Use as take';
+    $('rackRadioTools').hidden = false;
+    $('musicSeg').after($('rackRadioTools'));
+    $('rackPanel').onchange = event => showTab(event.target.value);
+    $('rackStop').onclick = () => { stopRackAudition(); say('Audition stopped.'); };
+    $('rackRefresh').onclick = () => void loadCatalog();
+    $('rackShared').ontoggle = event => { if (event.target.open) void loadCatalog(); };
+    $('rackRadioPlay').onclick = toggle;
+    $('rackRadioSource').onclick = event => busy(event.currentTarget, 'Adding…', () => placeRackSource('song', songs[current]?.file));
+    $('rackRadioPrint').onclick = event => busy(event.currentTarget, 'Rendering…', async () => {
+      const song = songs[current];
+      if (!song) throw new Error('Choose a song in the Music deck first.');
+      await outputSound(safe(title(song)) + '_radio', await renderRadio(song.file));
+    });
+    window.addEventListener('message', event => {
+      if (event.source !== window.parent || event.origin !== location.origin || !event.data || reloading) return;
+      const { type, projectId } = event.data;
+      if (projectId !== CLASSIC_PROJECT) return;
+      if (type === 'vtx-rack:state') updateRackState(event.data);
+      if (type === 'vtx-rack:stop') stopRackAudition();
+      if (type === 'vtx-rack:refresh') void loadCatalog();
+    });
+    catalogReady.then(() => { if (!reloading) post('vtx-rack:ready'); });
   }
 
   async function refresh() {
@@ -601,10 +677,14 @@
     importProject: state => { observe(state, true); reloading = true; clearTimeout(persist.t); },
     markReset: () => { pending = null; writeMeta({ reset: true }); reloading = true; clearTimeout(persist.t); },
     removeTake: name => { removed.add(name); },
+    audition: () => { if (CLASSIC_RACK) post('vtx-rack:audition'); },
+    placeSource: placeRackSource,
+    placeRendered: placeRackRender,
   };
   if (persisted.reset) observe(collect(), true);
   refresh();
   connectFilm();
+  connectRack();
   window.addEventListener('online', refresh);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && Date.now() - lastRefresh > 7000) refresh();

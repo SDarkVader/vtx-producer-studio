@@ -89,7 +89,7 @@ export function makeProject(preset = "blank") {
     name: template.name,
     notes: template.notes ?? "",
     descriptUrl: "",
-    duration: template.duration ?? 15,
+    duration: template.duration ?? 0,
     tracks,
     clips,
     markers: (template.markers ?? []).map((marker) => ({ ...marker })),

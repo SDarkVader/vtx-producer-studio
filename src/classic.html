@@ -234,6 +234,20 @@ body[data-embedded] main .wrap{padding-block:7px 15px;gap:8px}
 body[data-embedded] .card{border-radius:3px}
 body[data-embedded] :is(.btn,.chip,label.pick){border-radius:3px}
 body[data-embedded] :is(.chip,.seg button)[aria-pressed=true],body[data-embedded] .menu-item:hover{color:var(--amber);background:#37412e;border-color:#728357}
+body[data-rack]{display:flex;flex-direction:column}
+body[data-rack] :is(.top,.tabs,#cloudToolbar,#classicBridge){display:none}
+body[data-rack] main{flex:1 1 auto}
+#rackHeader{flex:none;padding-block:8px;background:var(--panel);border-bottom:1px solid var(--line)}
+#rackHeader .bar{gap:5px}
+#rackHeader summary{cursor:pointer;color:var(--ink-2);font-size:11px}
+#rackHeader select,#rackHeader button,#rackRadioTools button{min-height:32px;padding-inline:7px;font-size:11px}
+#rackPanel{flex:1 1 155px;width:100%}
+#rackClock{flex:none;margin:0 1px;color:var(--amber);font:11px var(--mono);white-space:nowrap}
+#rackStatus{margin:4px 0 0;color:var(--ink-2);font-size:11px;min-height:15px}
+#rackShared #cloudShared{margin-top:5px!important}
+body[data-rack] .card{padding:9px}
+body[data-rack] .dials{gap:9px 5px}
+body[data-rack] main .wrap{padding-block:7px 10px}
 @media(max-width:520px){
   body[data-embedded] .tabs button{display:grid;gap:1px;font-size:10px;min-height:42px}
   body[data-embedded] #meter{display:none}
@@ -258,6 +272,18 @@ body[data-embedded] :is(.chip,.seg button)[aria-pressed=true],body[data-embedded
   </div>
   <div class="solo-bar" id="soloBar" hidden></div>
 </header>
+
+<section class="gut" id="rackHeader" aria-label="Sound Design controls" hidden>
+  <div class="bar">
+    <select id="rackPanel" aria-label="Sound Design tool">
+      <option value="takes">Takes and foley</option><option value="scene">Ambience layers</option><option value="vehicle">Vehicle sound</option><option value="music">Music and radio</option><option value="mix">Source effects</option>
+    </select>
+    <output id="rackClock" aria-label="Film timeline position">00:00.000</output>
+    <button class="btn" id="rackStop" type="button">Stop audition</button>
+  </div>
+  <details id="rackShared"><summary>Shared audio library</summary><div class="bar"><p class="note" id="rackMediaStatus">Looking for shared audio…</p><button class="btn" id="rackRefresh" type="button">Refresh</button></div></details>
+  <p id="rackStatus" role="status" aria-live="polite"></p>
+</section>
 
 <div class="gut" id="classicBridge" hidden>
   <div class="wrap" aria-label="Send to Film and Foley" role="group">
@@ -318,6 +344,11 @@ body[data-embedded] :is(.chip,.seg button)[aria-pressed=true],body[data-embedded
             <button class="chip" id="shuffle" aria-pressed="false">Shuffle</button>
             <button class="chip" id="repeat">Repeat all</button>
             <button class="chip" id="tuneStatic" aria-pressed="true">Tuning static</button>
+          </div>
+          <div class="bar" id="rackRadioTools" style="margin-top:8px" hidden>
+            <button class="btn" id="rackRadioPlay" type="button">Audition</button>
+            <button class="btn" id="rackRadioSource" type="button">Add source to timeline</button>
+            <button class="btn go" id="rackRadioPrint" type="button">Print radio effect to timeline</button>
           </div>
         </div>
         <div class="card">
@@ -459,12 +490,14 @@ const icon = (name, size = 24) => `<svg viewBox="0 0 24 24" width="${size}" heig
 // ---------- remembered settings: one project in this browser ----------
 const classicQuery = new URLSearchParams(location.search);
 const CLASSIC_EMBED = location.protocol !== 'file:' && window.parent !== window && classicQuery.get('embedded') === '1';
+const CLASSIC_RACK = CLASSIC_EMBED && classicQuery.get('rack') === '1';
 const requestedClassicProject = CLASSIC_EMBED ? classicQuery.get('project') : null;
 const CLASSIC_PROJECT = /^[a-zA-Z0-9_-]{1,90}$/.test(requestedClassicProject || '') ? requestedClassicProject : null;
 const CLASSIC_BAD_PROJECT = requestedClassicProject !== null && !CLASSIC_PROJECT;
 const CLASSIC_LOCAL_SUFFIX = CLASSIC_PROJECT ? ':project:' + CLASSIC_PROJECT : CLASSIC_BAD_PROJECT ? ':invalid-project' : '';
 if (CLASSIC_EMBED) {
   document.body.dataset.embedded = 'true';
+  if (CLASSIC_RACK) document.body.dataset.rack = 'true';
   document.querySelector('.top').before(document.querySelector('.tabs'));
   $('cloudToolbar').after($('classicBridge'));
 }
@@ -481,7 +514,10 @@ function persist() {
     window.vtxClassicSync?.observe(state);
   }, 400);
 }
-const say = (text, ms = 4000) => { say.until = Date.now() + ms; $('nowSub').textContent = text; };
+const say = (text, ms = 4000) => {
+  say.until = Date.now() + ms;
+  $(CLASSIC_RACK ? 'rackStatus' : 'nowSub').textContent = text;
+};
 say.until = 0;
 
 // =====================================================================================
@@ -747,6 +783,11 @@ const DD = {
 };
 
 let ctx = null, A = null, noise = null, vMaster = null, vEcho = null, padBus = null, ambBus = null;
+let rackOutput = null, rackAudible = false;
+function setRackAudible(audible) {
+  rackAudible = audible;
+  if (rackOutput) rackOutput.gain.value = audible ? 1 : 0;
+}
 
 function makeNoise(c) {
   const buf = c.createBuffer(1, c.sampleRate * 3, c.sampleRate), n = buf.getChannelData(0);
@@ -812,7 +853,8 @@ function buildMixer(c, live, opts = {}) {
   M.clip = c.createWaveShaper(); M.clip.curve = new Float32Array([-1, 1]);   // hard stop at full scale, a last resort
   M.sum.connect(M.trim); M.trim.connect(M.eqL); M.eqL.connect(M.eqLM); M.eqLM.connect(M.eqHM); M.eqHM.connect(M.eqH); M.eqH.connect(M.glue);
   M.glue.connect(M.glueMk); M.glueMk.connect(M.wid.input); M.wid.output.connect(M.limit); M.limit.connect(M.post);
-  if (opts.noClip) M.post.connect(c.destination); else { M.post.connect(M.clip); M.clip.connect(c.destination); }
+  const destination = opts.destination || c.destination;
+  if (opts.noClip) M.post.connect(destination); else { M.post.connect(M.clip); M.clip.connect(destination); }
   // sends: a room and an echo, shared by every strip
   M.verb = { in: g(), conv: c.createConvolver(), ret: g(0.5) };
   M.verb.in.connect(M.verb.conv); M.verb.conv.connect(M.verb.ret); M.verb.ret.connect(M.sum);
@@ -858,6 +900,7 @@ function buildMixer(c, live, opts = {}) {
 // mode: false = as heard, true = every strip audible (a print of one source), or a list of strip ids whose mute and solo count.
 // bypassMaster: leave the master suite and limiter out (stems).
 function applyMixer(M, immediate = false, mode = false, bypassMaster = false) {
+  if (CLASSIC_RACK && mode === false) mode = STRIP_IDS.slice(0, FIXED_STRIPS);
   const c = M.c, t = c.currentTime, smooth = M.live && !immediate;
   const set = (p, v, k = 0.02) => smooth ? p.setTargetAtTime(v, t, k) : (p.value = v);
   const scope = Array.isArray(mode) ? mode : null;
@@ -918,7 +961,12 @@ function audio() {
     try { ctx = new AC({ latencyHint: 'interactive' }); } catch { ctx = new AC(); }
     try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
     noise = makeNoise(ctx);
-    A = buildMixer(ctx, true);
+    if (CLASSIC_RACK) {
+      rackOutput = ctx.createGain();
+      rackOutput.connect(ctx.destination);
+      setRackAudible(rackAudible);
+    }
+    A = buildMixer(ctx, true, { destination: rackOutput });
     applyMixer(A, true);
     // sources outside the music chain meet their strips here
     vMaster = ctx.createGain(); vMaster.gain.value = vehMaster; vMaster.connect(A.strips.veh.in);
@@ -1148,8 +1196,8 @@ function step(delta, manual = false) {
   select(list[at < 0 ? 0 : ((at + delta) % list.length + list.length) % list.length], true, manual);
 }
 function toggle() { current < 0 ? step(1) : player.paused ? start() : player.pause(); }
-player.onplay = () => { $('play').innerHTML = icon('pause'); $('play').setAttribute('aria-label', 'Pause'); applyHiss(); };
-player.onpause = () => { $('play').innerHTML = icon('play'); $('play').setAttribute('aria-label', 'Play'); applyHiss(); };
+player.onplay = () => { $('play').innerHTML = icon('pause'); $('play').setAttribute('aria-label', 'Pause'); $('rackRadioPlay').textContent = 'Pause audition'; applyHiss(); };
+player.onpause = () => { $('play').innerHTML = icon('play'); $('play').setAttribute('aria-label', 'Play'); $('rackRadioPlay').textContent = 'Audition'; applyHiss(); };
 player.addEventListener('ended', () => applyHiss());
 player.onended = () => {
   if (prefs.repeat === 'one') { player.currentTime = 0; start(); return; }
@@ -1256,11 +1304,10 @@ const rackDials = {};
 function rackDial(id, size = 72) {
   return rackDials[id] = dialFor(P[id], rack[id], v => { rack[id] = v; applyParam(id); persist(); }, size);
 }
-function buildRadio() {
-  const c = ctx, f = fx = {};
+function makeRadioGraph(c, source, destination, baseNoise) {
+  const f = { src: source };
   const bq = (type, freq, q = 0.7) => { const b = c.createBiquadFilter(); b.type = type; b.frequency.value = freq; b.Q.value = q; return b; };
   const g = (v = 1) => { const n = c.createGain(); n.gain.value = v; return n; };
-  f.src = c.createMediaElementSource(player);
   f.up = g(); f.up.channelCount = 2; f.up.channelCountMode = 'explicit'; f.up.channelInterpretation = 'speakers';
   f.hp = bq('highpass', 10); f.lp = bq('lowpass', 20000);
   f.bass = bq('lowshelf', 110); f.mid = bq('peaking', 1000, 0.9); f.treble = bq('highshelf', 4500);
@@ -1287,11 +1334,15 @@ function buildRadio() {
   f.verbSend = g(0); f.verb = c.createConvolver(); f.verb.buffer = room(c, rack.room);
   f.proc.connect(f.verbSend); f.verbSend.connect(f.verb); f.verb.connect(f.bus);
   // radio hiss under everything
-  f.hissSrc = c.createBufferSource(); f.hissSrc.buffer = noise; f.hissSrc.loop = true;
+  f.hissSrc = c.createBufferSource(); f.hissSrc.buffer = baseNoise; f.hissSrc.loop = true;
   f.hissHp = bq('highpass', 1800); f.hiss = g(0); f.hissOn = g();
   f.hissSrc.connect(f.hissHp); f.hissHp.connect(f.hiss); f.hiss.connect(f.hissOn); f.hissOn.connect(f.bus); f.hissSrc.start();
   f.direct = g(0); f.up.connect(f.direct); f.direct.connect(f.bus);
-  f.vol = g(0.8); f.bus.connect(f.vol); f.vol.connect(A.strips.music.in);
+  f.vol = g(0.8); f.bus.connect(f.vol); f.vol.connect(destination);
+  return f;
+}
+function buildRadio() {
+  fx = makeRadioGraph(ctx, ctx.createMediaElementSource(player), A.strips.music.in, noise);
   applyBypass();
 }
 function applyBypass() {
@@ -1309,42 +1360,68 @@ function burst() {
   gn.gain.setValueAtTime(0, t); gn.gain.linearRampToValueAtTime(0.5, t + 0.03); gn.gain.exponentialRampToValueAtTime(0.001, t + 0.38);
   src.connect(bp).connect(gn).connect(fx.bus); src.start(t, Math.random() * 2); src.stop(t + 0.4);
 }
-function setDrive(v) {
+function setDrive(v, f, to) {
   const n = 1024, curve = new Float32Array(n), k = 1 + v * 30;
   for (let i = 0; i < n; i++) { const x = i / (n - 1) * 2 - 1; curve[i] = Math.tanh(k * x) / Math.tanh(k); }
-  fx.shaper.curve = curve;
-  const t = ctx.currentTime;   // the saturated path is pulled down by k^0.6 so typical program stays near its level as drive rises
-  fx.wet.gain.setTargetAtTime(v / k ** 0.6, t, 0.03); fx.dry.gain.setTargetAtTime(1 - v * 0.7, t, 0.03);
+  f.shaper.curve = curve;
+  // The saturated path is pulled down by k^0.6 so typical program stays near its level as drive rises.
+  to(f.wet.gain, v / k ** 0.6); to(f.dry.gain, 1 - v * 0.7);
 }
-function setWidth(w) {
-  const t = ctx.currentTime, a = (1 + w) / 2, b = (1 - w) / 2;
-  for (const [node, val] of [[fx.ll, a], [fx.rr, a], [fx.lr, b], [fx.rl, b]]) node.gain.setTargetAtTime(val, t, 0.03);
+function setWidth(w, f, to) {
+  const a = (1 + w) / 2, b = (1 - w) / 2;
+  for (const [node, val] of [[f.ll, a], [f.rr, a], [f.lr, b], [f.rl, b]]) to(node.gain, val);
 }
 function setLock() { for (const k of ['preservesPitch', 'webkitPreservesPitch', 'mozPreservesPitch']) if (k in player) player[k] = prefs.lock; }
 function applySpeed() { player.defaultPlaybackRate = rack.speed; player.playbackRate = rack.speed; setLock(); }
 function applyParam(id) {
   if (id === 'speed') return applySpeed();
-  if (!fx) return;
-  const t = ctx.currentTime, v = rack[id], to = (param, x, k = 0.03) => param.setTargetAtTime(x, t, k);
+  if (fx) setRadioParam(id, fx, ctx);
+}
+function setRadioParam(id, f, context, immediate = false) {
+  const t = context.currentTime, v = rack[id];
+  const to = (param, x, k = 0.03) => { if (immediate) param.value = x; else param.setTargetAtTime(x, t, k); };
   switch (id) {
-    case 'low': to(fx.hp.frequency, P.low.list[v]); break;
-    case 'high': to(fx.lp.frequency, P.high.list[v]); break;
-    case 'bass': to(fx.bass.gain, v); break;
-    case 'mid': to(fx.mid.gain, v); break;
-    case 'treble': to(fx.treble.gain, v); break;
-    case 'echo': to(fx.echoSend.gain, v); break;
-    case 'time': to(fx.delay.delayTime, TIMES[v] / 1000, 0.08); break;
-    case 'fb': to(fx.fb.gain, v); break;
-    case 'reverb': to(fx.verbSend.gain, v * 1.2); break;
-    case 'room': fx.verb.buffer = room(ctx, v); break;
-    case 'drive': setDrive(v); break;
-    case 'wobble': to(fx.lfoDepth.gain, v * 0.001); break;
-    case 'rate': to(fx.lfo.frequency, P.rate.list[v], 0.1); break;
-    case 'static': to(fx.hiss.gain, v * 0.07); break;
-    case 'width': setWidth(v); break;
-    case 'pan': fx.pan.set(v, t, 0.03); break;
-    case 'volume': to(fx.vol.gain, v); break;
+    case 'low': to(f.hp.frequency, P.low.list[v]); break;
+    case 'high': to(f.lp.frequency, P.high.list[v]); break;
+    case 'bass': to(f.bass.gain, v); break;
+    case 'mid': to(f.mid.gain, v); break;
+    case 'treble': to(f.treble.gain, v); break;
+    case 'echo': to(f.echoSend.gain, v); break;
+    case 'time': to(f.delay.delayTime, TIMES[v] / 1000, 0.08); break;
+    case 'fb': to(f.fb.gain, v); break;
+    case 'reverb': to(f.verbSend.gain, v * 1.2); break;
+    case 'room': f.verb.buffer = room(context, v); break;
+    case 'drive': setDrive(v, f, to); break;
+    case 'wobble': to(f.lfoDepth.gain, v * 0.001); break;
+    case 'rate': to(f.lfo.frequency, P.rate.list[v], 0.1); break;
+    case 'static': to(f.hiss.gain, v * 0.07); break;
+    case 'width': setWidth(v, f, to); break;
+    case 'pan': f.pan.set(v, immediate ? null : t, 0.03); break;
+    case 'volume': to(f.vol.gain, v); break;
   }
+}
+async function renderRadio(file) {
+  if (prefs.lock && rack.speed !== 1) throw new Error('Set Speed to 100% or turn off Keep pitch to print this radio treatment.');
+  const rate = rack.speed;
+  const source = await audio().decodeAudioData(await file.arrayBuffer());
+  const duration = source.duration / rate;
+  const tail = prefs.bypass || (!rack.echo && !rack.reverb) ? 0.02 : 3;
+  const sampleRate = 48000;
+  if ((duration + tail) * sampleRate * 2 * (wavBits() / 8) + 44 > 2 * 1024 * 1024 * 1024) throw new Error('This radio print exceeds the shared library’s 2 GiB file limit. Use a shorter source file.');
+  const off = new OAC(2, Math.ceil((duration + tail) * sampleRate), sampleRate);
+  const input = off.createBufferSource();
+  input.buffer = source;
+  input.playbackRate.value = rate;
+  const mix = buildMixer(off, false);
+  applyMixer(mix, true, ['music']);
+  const radio = makeRadioGraph(off, input, mix.strips.music.in, makeNoise(off));
+  for (const id of Object.keys(P)) setRadioParam(id, radio, off, true);
+  radio.proc.gain.value = prefs.bypass ? 0 : 1;
+  radio.direct.gain.value = prefs.bypass ? 1 : 0;
+  radio.hissOn.gain.value = prefs.bypass ? 0 : 1;
+  radio.hissSrc.stop(duration);
+  input.start();
+  return off.startRendering();
 }
 const PRESETS = {
   Flat: {},
@@ -1835,7 +1912,8 @@ function buildEditor(name) {
     D.in.set(cur('in')); D.out.set(cur('out')); syncConstraints('in'); say('Trimmed the silence either side.');
   } });
   const reset = el('button', { className: 'btn', textContent: 'Reset edit', onclick: () => { delete edits[name]; takeChanged(name); buildEditor(name); } });
-  const bounce = el('button', { className: 'btn go', textContent: 'Bounce WAV', onclick: () => bounceOne(name, bounce) });
+  const bounce = el('button', { className: 'btn go', textContent: CLASSIC_RACK ? 'Add edited take to timeline' : 'Bounce WAV', onclick: () => bounceOne(name, bounce) });
+  const source = CLASSIC_RACK ? el('button', { className: 'btn', textContent: 'Add source to timeline', onclick: () => busy(source, 'Adding…', () => window.vtxClassicSync.placeSource('take', t.file)) }) : null;
   const remove = el('button', { className: 'btn warn', textContent: 'Remove from studio' });
   remove.onclick = () => {
     if (remove.dataset.sure !== '1') { remove.dataset.sure = '1'; remove.textContent = 'Tap again to remove'; setTimeout(() => { remove.dataset.sure = ''; remove.textContent = 'Remove from studio'; }, 3000); return; }
@@ -1853,7 +1931,7 @@ function buildEditor(name) {
     el('h3', { textContent: 'Audition', style: 'margin-top:14px' }),
     el('div', { className: 'bar' }, chip('loop', 'Loop', () => pads.has(name) && restartPad(name)), chip('smooth', 'Smooth seam', () => pads.has(name) && restartPad(name)), chip('keep', 'Keep'), chip('duck', 'Duck on play'), job),
     el('div', { className: 'dials row2', style: 'margin-top:10px' }, pitch.root, level.root),
-    el('div', { className: 'bar', style: 'margin-top:12px' }, auto, reset, bounce, remove), result, info);
+    el('div', { className: 'bar', style: 'margin-top:12px' }, auto, reset, bounce, ...(source ? [source] : []), remove), result, info);
   drawLoop();
   resultInfo(name);
   requestAnimationFrame(drawWave);
@@ -2016,6 +2094,10 @@ const stoppers = {
   tracks: () => { if (eng.playing) arrPause(); },
 };
 function claim(name) {
+  if (CLASSIC_RACK && name !== 'tracks') {
+    setRackAudible(true);
+    window.vtxClassicSync?.audition();
+  }
   for (const k of Object.keys(stoppers)) if (k !== name) { try { stoppers[k](); } catch {} }
   syncSource();
 }
@@ -2382,7 +2464,7 @@ function renderPartBody(id) {
     Object.assign(s, { pitch: r(0.6, 1.6), weight: r(-4, 12), edge: r(-6, 9), clunk: r(0, 1.2), echo: r(0, 0.7), layer: r(0, 1), rough: Math.random() < 0.3 });
     drawDials(); persist(); playPart(part);
   } });
-  const bounce = el('button', { className: 'btn go', textContent: 'Bounce WAV', onclick: e => bouncePart(part, e.currentTarget) });
+  const bounce = el('button', { className: 'btn go', textContent: CLASSIC_RACK ? 'Add sound to timeline' : 'Bounce WAV', onclick: e => bouncePart(part, e.currentTarget) });
   host.replaceChildren(el('div', { className: 'bar' }, design, source), el('div', { className: 'bar' }, surprise, bounce, resetButton('Reset part', () => resetPart(id))), grid);
 }
 function renderParts() {
@@ -3175,14 +3257,14 @@ function renderScene() {
   layersCard.append(addLayer);
   const len = dialFor(SD_LEN, sc.len, v => { sc.len = v; persist(); }, 76);
   const reroll = el('button', { className: 'btn', textContent: 'New variation', onclick: () => { sc.seed = (Math.random() * 2 ** 31) | 0; persist(); say('Random layers will fall differently in the next bounce.'); } });
-  const bounce = el('button', { className: 'btn go', textContent: 'Bounce scene WAV', onclick: e => bounceScene(sc, e.currentTarget) });
+  const bounce = el('button', { className: 'btn go', textContent: CLASSIC_RACK ? 'Add layers to timeline' : 'Bounce scene WAV', onclick: e => bounceScene(sc, e.currentTarget) });
   w.replaceChildren(
     card('Scene', el('div', { className: 'bar' }, names, add), el('div', { style: 'margin-top:8px' }, nameBox),
       el('div', { className: 'dials row2', style: 'margin-top:12px' }, lvl.root, fade.root),
       el('div', { className: 'bar', style: 'margin-top:12px' }, go, del, resetButton('Reset scene', () => { if (running.has(sc.id)) stopHandle(running.get(sc.id), 0.1); Object.assign(sc, { layers: [], level: 0, fade: 3, len: 2 }); persist(); renderScene(); say('Scene reset: layers cleared.'); })),
-      el('p', { className: 'note', textContent: 'Starting another scene crossfades from the one playing, over the Fade time. Scenes play through the Ambience strip on the Mix bench.' })),
+      el('p', { className: 'note', textContent: CLASSIC_RACK ? 'Scenes use the Ambience channel under Source effects.' : 'Starting another scene crossfades from the one playing, over the Fade time. Scenes play through the Ambience strip on the Mix bench.' })),
     layersCard,
-    card('Bounce', el('p', { className: 'note', style: 'margin:0 0 10px', textContent: 'Prints the scene through the Ambience strip and the master, so you hear what the Mix bench makes. The same variation gives the same file.' }),
+    card(CLASSIC_RACK ? 'Render ambience' : 'Bounce', el('p', { className: 'note', style: 'margin:0 0 10px', textContent: CLASSIC_RACK ? 'Render the layers and source effects as one WAV clip.' : 'Prints the scene through the Ambience strip and the master, so you hear what the Mix bench makes. The same variation gives the same file.' }),
       el('div', { className: 'dials row2' }, len.root), el('div', { className: 'bar', style: 'margin-top:12px' }, reroll, bounce)));
   sceneButtons();
 }
@@ -3368,7 +3450,7 @@ function sendsCard() {
 function duckCard() {
   const dk = mixState.duck, d = el('details', { className: 'card' }, el('summary', { textContent: 'Ducking' }));
   const chips = el('div', { className: 'bar', style: 'margin-top:12px' });
-  for (const id of STRIP_IDS) {
+  for (const id of CLASSIC_RACK ? STRIP_IDS.slice(0, FIXED_STRIPS) : STRIP_IDS) {
     const c = el('button', { className: 'chip', textContent: STRIP_NAMES[id] }); c.setAttribute('aria-pressed', dk[id]);
     c.onclick = () => { dk[id] = !dk[id]; c.setAttribute('aria-pressed', dk[id]); persist(); };
     chips.append(c);
@@ -3400,7 +3482,9 @@ function projectCard() {
   return d;
 }
 function buildMix() {
-  $('mixWrap').replaceChildren(masterCard(), specCard(), ...STRIP_IDS.map(id => stripCard(id)), suiteCard(), sendsCard(), duckCard(), projectCard());
+  const ids = CLASSIC_RACK ? STRIP_IDS.slice(0, FIXED_STRIPS) : STRIP_IDS;
+  const caption = el('p', { className: 'note', textContent: 'These effects shape Sound Design auditions and printed ambience or radio clips. Sequence levels and effects are controlled in Record & Mix.' });
+  $('mixWrap').replaceChildren(...(CLASSIC_RACK ? [caption] : []), masterCard(), specCard(), ...ids.map(id => stripCard(id)), suiteCard(), sendsCard(), duckCard(), ...(CLASSIC_RACK ? [] : [projectCard()]));
 }
 
 // ---------- the frame loop: header spectrum, meters, loudness ----------
@@ -3512,8 +3596,7 @@ const wavBits = () => prefs.bits16 ? 16 : 24;
 async function bounceOne(name, btn) {
   await busy(btn, 'Bouncing…', async () => {
     audio();
-    const f = { name: safe(takeLabel(name)) + '.wav', blob: encodeWav(await bounceBuffer(name, ctx), wavBits()) };
-    await deliver([f], safe(takeLabel(name)) + '.zip');
+    await outputSound(safe(takeLabel(name)), await bounceBuffer(name, ctx));
   });
 }
 async function bounceKept(btn) {
@@ -3529,7 +3612,7 @@ async function bounceKept(btn) {
 async function bouncePart(part, btn) {
   await busy(btn, 'Bouncing…', async () => {
     audio();
-    await deliver([{ name: 'Phantom_' + safe(part.name) + '.wav', blob: encodeWav(await renderPart(part), wavBits()) }], 'Phantom_' + safe(part.name) + '.zip');
+    await outputSound('Phantom_' + safe(part.name), await renderPart(part));
   });
 }
 async function bounceAllParts(btn) {
@@ -3573,8 +3656,14 @@ async function renderSceneAudio(sc) {
 async function bounceScene(sc, btn) {
   if (!sc.layers.some(l => l.on && takes.has(l.take))) { say('Add a layer with a take first.'); return; }
   await busy(btn, 'Rendering…', async () => {
-    await deliver([{ name: 'Scene_' + safe(sc.name) + '.wav', blob: encodeWav(await renderSceneAudio(sc), wavBits()) }], 'Scene_' + safe(sc.name) + '.zip');
+    await outputSound('Scene_' + safe(sc.name), await renderSceneAudio(sc));
   });
+}
+async function outputSound(name, buffer) {
+  if (!buffer) throw new Error('Could not read the selected source audio.');
+  const wav = encodeWav(buffer, wavBits());
+  if (CLASSIC_RACK) await window.vtxClassicSync.placeRendered(name + '.wav', wav, buffer.duration);
+  else await deliver([{ name: name + '.wav', blob: wav }], name + '.zip');
 }
 
 // ---------- copy, project file ----------
@@ -3609,13 +3698,15 @@ function resetStudio() {
 const TABS = { tracks: ['Tracks', 'tracks'], mix: ['Mix', 'mix'], music: ['Music', 'music'], vehicle: ['Vehicle', 'jet'], scene: ['Scene', 'scene'], takes: ['Takes', 'takes'] };
 for (const [id, [label, glyph]] of Object.entries(TABS)) $('t-' + id).innerHTML = icon(glyph) + `<span>${label}</span>`;
 function showTab(id) {
-  if (!TABS[id]) id = 'tracks';
+  if (!TABS[id] || (CLASSIC_RACK && id === 'tracks')) id = CLASSIC_RACK ? 'takes' : 'tracks';
   if (id === 'mix' && mixDirty) { buildMix(); mixDirty = false; }
   for (const name of Object.keys(TABS)) {
     $('tab-' + name).hidden = name !== id;
     $('t-' + name).setAttribute('aria-selected', name === id);
   }
-  activeTab = id; prefs.tab = id; persist();
+  activeTab = id;
+  if (CLASSIC_RACK) $('rackPanel').value = id;
+  else { prefs.tab = id; persist(); }
   if (CLASSIC_EMBED) document.querySelector('main').scrollTop = 0;
   else window.scrollTo(0, 0);
   if (id === 'takes') requestAnimationFrame(drawWave);
@@ -3627,8 +3718,9 @@ $('prev').innerHTML = icon('prev'); $('play').innerHTML = icon('play'); $('next'
 $('play').onclick = () => activeTab === 'tracks' ? arrToggle() : toggle();
 $('prev').onclick = () => activeTab === 'tracks' ? arrSeek(arr.loop.on ? arr.loop.start : 0) : step(-1, true);
 $('next').onclick = () => activeTab === 'tracks' ? arrSeek(snapT(songEnd())) : step(1, true);
-buildTracks(); soloNotice();
-applySpeed(); showMusic(prefs.musicView); showTab(prefs.tab);
+if (!CLASSIC_RACK) buildTracks();
+soloNotice();
+applySpeed(); showMusic(prefs.musicView); showTab(CLASSIC_RACK ? 'takes' : prefs.tab);
 
 </script>
 <script src="classic-sync.js"></script>
