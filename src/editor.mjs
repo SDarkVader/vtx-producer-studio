@@ -216,8 +216,8 @@ function renderTime() {
 }
 function renderTransport() {
   const busy=waiting || playback.buffering;
-  $('play').textContent=busy&&!playback.playing?'…':playback.playing?'Ⅱ':'▶';
-  $('play').setAttribute('aria-label',playback.playing || busy?'Pause':'Play');
+  $('play').textContent=waiting&&!playback.playing?'…':playback.playing?'Ⅱ':'▶';
+  $('play').setAttribute('aria-label',playback.playing || waiting?'Pause':'Play');
   $('play').disabled=exportBusy || (!monitorEnd() && !recorder);
   $('export').disabled=exportBusy || !!recorder;
   $('record').disabled=openingMic || exportBusy;
@@ -248,6 +248,7 @@ function renderMonitor() {
 }
 function seek(at,which='program',keepPlaying=true) {
   if (recorder || exportBusy) return;
+  if (which==='program') deferredAudioPosition=null;
   const wasPlaying=which==='program'&&!source&&(waiting||playback.playing);
   if (which==='program') showProgram();
   const target=clamp(at,0,monitorEnd());
@@ -270,6 +271,7 @@ async function play(at=monitorTime(),{restart=false}={}) {
   if ((!restart&&waiting) || exportBusy || !monitorEnd()) return;
   const ticket=++playTicket, program=!source;
   if (program) {
+    deferredAudioPosition=null;
     transportPass++;
     resetAudioMonitor();
   }

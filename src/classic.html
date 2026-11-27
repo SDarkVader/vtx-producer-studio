@@ -2794,7 +2794,7 @@ const transportNow = () => performance.timeOrigin + performance.now();
 const timelinePlaying = () => sharedTransport.linked ? (sharedTransport.playing || sharedTransport.starting) : eng.playing;
 const timelineEnd = () => sharedTransport.linked ? Math.max(sharedTransport.duration, arrangementEnd()) : songEnd();
 const timelineLoop = () => sharedTransport.linked ? sharedTransport.loop : arr.loop;
-const timelineHome = () => timelineLoop()?.on ? timelineLoop().start : 0;
+const timelineHome = () => !sharedTransport.linked && arr.loop.on ? arr.loop.start : 0;
 function arrPos() {
   if (!sharedTransport.linked) return arrAudioPosition();
   const lead = sharedTransport.playing ? Math.max(0, transportNow() - sharedTransport.sampledAt) / 1000 : 0;
@@ -3957,7 +3957,11 @@ function showTab(id) {
   if (id === 'takes') requestAnimationFrame(drawWave);
   if (id === 'tracks') { renderTracks(); } else {
     if (sharedTransport.linked) syncTransport();
-    else { $('play').innerHTML = icon(player.paused ? 'play' : 'pause'); showNow(); }
+    else {
+      $('play').innerHTML = icon(player.paused ? 'play' : 'pause');
+      $('play').setAttribute('aria-label', player.paused ? 'Play' : 'Pause');
+      showNow();
+    }
   }
 }
 for (const b of document.querySelectorAll('[data-tab]')) b.onclick = () => showTab(b.dataset.tab);
@@ -3971,7 +3975,7 @@ $('next').onclick = () => headerTimeline()
   : step(1, true);
 document.addEventListener('keydown', event => {
   if (!sharedTransport.linked || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey ||
-      event.target.closest('button, input, select, textarea, summary, [role=slider], [contenteditable=true]')) return;
+      event.target.closest?.('button, input, select, textarea, summary, dialog, [role=slider], [contenteditable=true]')) return;
   const step = event.shiftKey ? 1 : 1 / 30;
   switch (event.key) {
     case ' ': arrToggle(); break;
