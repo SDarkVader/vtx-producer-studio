@@ -198,7 +198,7 @@ function dragClip({ event, node, lane, clip, asset, scale, points, snap, lanes, 
 }
 
 export function drawTimeline({ project, assets, selectedTrack, selectedClip, time = 0, zoom = 1, snap = true,
-  ui, onSeek, onSelectTrack, onSelectClip, onPlace, onDropFiles, onEditClip, onCue }) {
+  ui, onSeek, onSelectTrack, onSelectClip, onPlace, onDropFiles, onEditClip, onCue, onTrackControls }) {
   const magnification = Math.max(1, Number(zoom) || 1);
   const scale = Math.max(15, Math.ceil((Math.max(sequenceEnd(project), positive(time)) + 1) / 5) * 5);
   const step = tickStep(scale, magnification);
@@ -225,8 +225,20 @@ export function drawTimeline({ project, assets, selectedTrack, selectedClip, tim
     row.dataset.track = track.id;
     row.dataset.selected = String(track.id === selectedTrack);
     const title = ui.el('div', 'track-title');
-    title.append(ui.el('small', '', track.kind === 'video' ? 'V' : 'A'),
-      ui.button(track.name, () => onSelectTrack?.(track.id), { title: `Select ${track.name}` }));
+    const onlyVideo=track.kind==='video';
+    const icon=ui.button((onlyVideo?'V':'A')+' ▾',event=>onTrackControls?.(track.id,event.currentTarget),{title:`Mixer controls for ${track.name}`});
+    icon.className='track-icon';
+    icon.setAttribute('aria-controls','track-menu');
+    icon.dataset.isolate=track.audioSolo || track.solo?'solo':track.audioMuted || track.muted?'mute':'';
+    const label=ui.button(track.name,()=>onSelectTrack?.(track.id),{title:`Select ${track.name}`});
+    label.className='track-label';
+    const names=[...new Set(byTrack.get(track.id).map(clip=>assets?.get(clip.assetId)?.name || clip.sourceName).filter(Boolean))];
+    if (names.length) {
+      const source=ui.el('small','track-source',names[0]+(names.length>1?' +'+(names.length-1):''));
+      source.title=names.join('\n');
+      label.append(source);
+    }
+    title.append(icon,label);
     const lane = ui.el('div', 'lane');
     lane.dataset.track = track.id;
     lane.dataset.kind = track.kind;

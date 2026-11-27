@@ -7,7 +7,7 @@
   <title>VTX Producer Studio</title>
   <link rel="stylesheet" href="/production.css">
 </head>
-<body>
+<body data-workspace="video">
   <header class="top">
     <a href="/" class="brand" aria-label="VTX Producer home"><span class="mark">V</span>VTX PRODUCER</a>
     <div class="file-controls">
@@ -16,15 +16,15 @@
     </div>
     <div class="top-actions"><span id="save-status" role="status">Opening studio…</span><button id="save" type="button">Save</button><button id="export" class="primary" type="button">Export</button></div>
   </header>
-  <main>
-    <section class="project-bar" aria-label="Active project">
+  <section class="project-bar" aria-label="Active project">
       <input id="project-name" maxlength="100" aria-label="Project name" placeholder="Untitled project">
       <span id="project-summary" class="muted"></span>
       <details class="project-menu" id="project-menu"><summary>Project options</summary>
-        <div class="menu"><button id="duplicate" type="button">Duplicate project</button><button id="reuse" type="button">Copy tracks from project</button><button id="import-project" type="button">Open project file</button><button id="legacy" type="button">Recover Classic tracks</button><button id="notes" type="button">Project notes and cues</button></div>
+        <div class="menu"><button id="duplicate" type="button">Duplicate project</button><button id="reuse" type="button">Copy tracks from project</button><button id="import-project" type="button">Open project file</button><button id="legacy" type="button">Recover Classic tracks</button><button id="notes" type="button">Project notes and cues</button><button id="create-sound" type="button">Quick sound presets</button></div>
       </details>
       <input type="file" id="project-file" accept=".json,application/json" hidden>
-    </section>
+  </section>
+  <main id="video-workspace" role="tabpanel" aria-labelledby="video-tab">
     <section class="workstation" aria-label="Production workspace">
       <aside class="media panel" aria-label="Media bin">
         <div class="panel-head"><h2>Media Bin</h2><button id="import" type="button" class="primary">Import files</button><input type="file" id="media-file" multiple accept="audio/*,video/*,image/*,.mp4,.mov,.mxf,.mkv,.avi,.wav,.aiff,.flac,.md,.pdf" hidden></div>
@@ -44,14 +44,33 @@
       </section>
       <aside class="inspector panel" aria-label="Inspector"><div class="panel-head"><h2>Inspector</h2><span id="selection-label" class="muted"></span></div><div id="inspector-body"></div></aside>
     </section>
-    <section class="timeline panel" aria-label="Timeline">
+    <div class="pane-resize" id="timeline-divider" role="separator" tabindex="0" aria-label="Resize video and timeline panels" aria-orientation="horizontal" aria-controls="timeline-pane" aria-valuemin="82"></div>
+    <section id="timeline-pane" class="timeline panel" aria-label="Timeline">
       <div class="panel-head timeline-tools"><h2>Timeline</h2><button id="video-track" type="button">+ Video track</button><button id="audio-track" type="button">+ Audio track</button><button id="split" type="button" title="S">Split</button><button id="cue" type="button" title="M">+ Cue</button><button id="undo" type="button" aria-label="Undo">↶</button><button id="redo" type="button" aria-label="Redo">↷</button><label class="zoom">Zoom <input id="zoom" type="range" min="1" max="12" step=".1" value="1" aria-label="Timeline zoom"></label><button id="snap" type="button" aria-pressed="true">Snap</button></div>
       <div id="timeline-scroll"><div id="timeline-grid"></div></div>
       <div id="timeline-status" class="timeline-status"></div>
     </section>
-    <label class="panel-picker"><span>Workspace panel</span><select id="panel-pick" aria-label="Workspace panel"><option value="media">Media Bin</option><option value="mixer">Mixer</option><option value="inspector">Inspector</option></select></label>
-    <section class="mixer panel" aria-label="Sequence mixer"><div class="panel-head"><h2>Mixer</h2><button id="create-sound" type="button">Design sound</button></div><div id="channels"></div></section>
+    <label class="panel-picker"><span>Workspace panel</span><select id="panel-pick" aria-label="Workspace panel"><option value="media">Media Bin</option><option value="mixer">Video mixer</option><option value="inspector">Inspector</option></select></label>
+    <div class="pane-resize" id="mixer-divider" role="separator" tabindex="0" aria-label="Resize video mixer" aria-orientation="horizontal" aria-controls="mixer-pane" aria-valuemin="102"></div>
+    <section id="mixer-pane" class="mixer panel" aria-label="Video mixer">
+      <div class="panel-head"><h2>Video mixer</h2></div>
+      <div id="mixer-channels"></div>
+    </section>
   </main>
+  <section id="track-menu" class="track-dropdown" popover="auto" aria-label="Track mixer controls" hidden></section>
+  <section id="audio-workspace" role="tabpanel" aria-labelledby="audio-tab" hidden>
+    <div class="audio-project-tools">
+      <label for="audio-source">From Video</label>
+      <select id="audio-source"><option value="">Choose a track or source…</option></select>
+      <button id="audio-open-source" type="button" disabled>Edit audio</button>
+      <span id="audio-link-state" role="status"></span>
+    </div>
+    <iframe id="audio-frame" title="VTX Audio suite" allow="microphone; fullscreen" allowfullscreen></iframe>
+  </section>
+  <nav class="workspace-tabs" role="tablist" aria-label="Production workspaces">
+    <button id="video-tab" type="button" role="tab" aria-controls="video-workspace" aria-selected="true">Video</button>
+    <button id="audio-tab" type="button" role="tab" aria-controls="audio-workspace" aria-selected="false" tabindex="-1">Audio</button>
+  </nav>
   <dialog id="dialog"><form method="dialog"><button class="close" value="cancel" aria-label="Close dialog">×</button></form><div id="dialog-body"></div></dialog>
   <div id="toast" class="toast" role="status" hidden></div>
   <script src="/editor.mjs" type="module"></script>

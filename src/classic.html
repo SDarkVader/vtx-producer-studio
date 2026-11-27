@@ -213,7 +213,7 @@ body[data-embedded]{
   grid-template-areas:'benches benches' 'transport transport' 'library handoff' 'bench bench';
   height:100vh;height:100dvh;min-height:0;padding:0;overflow:hidden;
 }
-body[data-embedded] :is(#cloudCinemaLink,#classicMigration,#classicSendTracks,#classicSendMix,#nowTitle[data-empty]){display:none}
+body[data-embedded] :is(#cloudCinemaLink,#classicMigration,#nowTitle[data-empty]){display:none}
 body[data-embedded] .tabs{grid-area:benches;position:static;padding-block:0;background:var(--panel);border-top:0;border-bottom:1px solid var(--line)}
 body[data-embedded] .tabs .wrap{max-width:1120px}
 body[data-embedded] .tabs button{min-height:41px;border-bottom:2px solid transparent;font-size:12px;letter-spacing:0;display:flex;align-items:center;justify-content:center;gap:5px}
@@ -251,6 +251,7 @@ body[data-rack] main .wrap{padding-block:7px 10px}
 @media(max-width:520px){
   body[data-embedded] .tabs button{display:grid;gap:1px;font-size:10px;min-height:42px}
   body[data-embedded] #meter{display:none}
+  body[data-embedded]:not([data-rack]){grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto auto auto minmax(0,1fr);grid-template-areas:'benches' 'transport' 'library' 'handoff' 'bench'}
   body[data-embedded] .gut{padding-left:max(7px,env(safe-area-inset-left,0px));padding-right:max(7px,env(safe-area-inset-right,0px))}
 }
 @media(min-width:1050px){#tracksWrap{max-width:1120px}}
@@ -286,10 +287,10 @@ body[data-rack] main .wrap{padding-block:7px 10px}
 </section>
 
 <div class="gut" id="classicBridge" hidden>
-  <div class="wrap" aria-label="Send to Film and Foley" role="group">
-    <button class="btn go" id="classicSendTracks" type="button">Send tracks to film</button>
-    <button class="btn" id="classicSendMix" type="button">Send WAV mix</button>
-    <button class="btn" id="classicSendAudio" type="button">Send selected audio</button>
+  <div class="wrap" aria-label="Send to Video" role="group">
+    <button class="btn go" id="classicSendTracks" type="button">Send tracks to Video</button>
+    <button class="btn" id="classicSendMix" type="button">Send WAV mix to Video</button>
+    <button class="btn" id="classicSendAudio" type="button">Send source to Video</button>
   </div>
 </div>
 
@@ -370,7 +371,7 @@ body[data-rack] main .wrap{padding-block:7px 10px}
         <div class="card">
           <h2>Starting points</h2>
           <div class="bar" id="presets"></div>
-          <div class="bar" style="margin-top:8px"><button class="chip" id="bypass" aria-pressed="false">Bypass rack (A/B)</button></div>
+          <div class="bar" style="margin-top:8px"><button class="chip" id="bypass" aria-pressed="false">Bypass rack (A/B)</button><button class="btn go" id="radioSendVideo" type="button" hidden>Send radio treatment to Video</button></div>
           <p class="note">Presets set the dials below. Double-tap a dial to put it back. Bypass compares with the untouched song; speed is not bypassed.</p>
         </div>
         <div id="rackGroups" style="display:grid;gap:16px"></div>
@@ -491,6 +492,7 @@ const icon = (name, size = 24) => `<svg viewBox="0 0 24 24" width="${size}" heig
 const classicQuery = new URLSearchParams(location.search);
 const CLASSIC_EMBED = location.protocol !== 'file:' && window.parent !== window && classicQuery.get('embedded') === '1';
 const CLASSIC_RACK = CLASSIC_EMBED && classicQuery.get('rack') === '1';
+const CLASSIC_WORKSPACE = CLASSIC_EMBED && !CLASSIC_RACK;
 const requestedClassicProject = CLASSIC_EMBED ? classicQuery.get('project') : null;
 const CLASSIC_PROJECT = /^[a-zA-Z0-9_-]{1,90}$/.test(requestedClassicProject || '') ? requestedClassicProject : null;
 const CLASSIC_BAD_PROJECT = requestedClassicProject !== null && !CLASSIC_PROJECT;
@@ -783,10 +785,23 @@ const DD = {
 };
 
 let ctx = null, A = null, noise = null, vMaster = null, vEcho = null, padBus = null, ambBus = null;
-let rackOutput = null, rackAudible = false;
+let rackOutput = null, rackAudible = CLASSIC_WORKSPACE;
+let classicWorkspaceVisible = true;
 function setRackAudible(audible) {
   rackAudible = audible;
   if (rackOutput) rackOutput.gain.value = audible ? 1 : 0;
+}
+
+function setClassicWorkspaceVisible(visible) {
+  classicWorkspaceVisible = visible;
+  setRackAudible(visible);
+  if (visible) return;
+  player.pause();
+  arrPause();
+  stopAllVehicle();
+  stopAllPads();
+  for (const handle of running.values()) stopHandle(handle, 0.02);
+  syncSource();
 }
 
 function makeNoise(c) {
@@ -961,7 +976,7 @@ function audio() {
     try { ctx = new AC({ latencyHint: 'interactive' }); } catch { ctx = new AC(); }
     try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
     noise = makeNoise(ctx);
-    if (CLASSIC_RACK) {
+    if (CLASSIC_EMBED) {
       rackOutput = ctx.createGain();
       rackOutput.connect(ctx.destination);
       setRackAudible(rackAudible);
@@ -1167,20 +1182,21 @@ function showNow() {
   for (const b of $('list').querySelectorAll('button')) b.toggleAttribute('aria-current', +b.dataset.i === current);
   setSession();
 }
-function select(i, remember = true, manual = false) {
+function select(i, remember = true, manual = false, autoplay = true) {
   if (!songs[i]) return;
-  audio();
+  if (autoplay) audio();
   if (remember && current >= 0 && current !== i) history.push(current);
   current = i;
   if (url) URL.revokeObjectURL(url);
   url = songs[i].file.remoteUrl ? null : URL.createObjectURL(songs[i].file);
   player.src = songs[i].file.remoteUrl || url;
   applySpeed();
-  start();
+  if (autoplay) start();
   if (manual && prefs.tuneStatic) burst();
   showNow();
 }
 function start() {
+  if (!classicWorkspaceVisible) return;
   audio(); claim('radio');
   Promise.resolve(player.play()).catch(e => { if (e.name !== 'AbortError') say('That file would not play: ' + (songs[current] ? title(songs[current]) : '')); });
 }
@@ -1200,6 +1216,7 @@ player.onplay = () => { $('play').innerHTML = icon('pause'); $('play').setAttrib
 player.onpause = () => { $('play').innerHTML = icon('play'); $('play').setAttribute('aria-label', 'Play'); $('rackRadioPlay').textContent = 'Audition'; applyHiss(); };
 player.addEventListener('ended', () => applyHiss());
 player.onended = () => {
+  if (!classicWorkspaceVisible) return;
   if (prefs.repeat === 'one') { player.currentTime = 0; start(); return; }
   const list = shown();
   if (prefs.repeat === 'off' && !prefs.shuffle && list.indexOf(current) === list.length - 1) return;
@@ -1774,6 +1791,7 @@ async function loopSource(name, smooth = true) {
   return { buffer: buf, start: 0, end: buf.duration };
 }
 async function startPad(name, mark) {
+  if (!classicWorkspaceVisible) return;
   const ticket = { mark };
   claim('take');
   pads.set(name, ticket); mark(true);
@@ -1913,6 +1931,7 @@ function buildEditor(name) {
   } });
   const reset = el('button', { className: 'btn', textContent: 'Reset edit', onclick: () => { delete edits[name]; takeChanged(name); buildEditor(name); } });
   const bounce = el('button', { className: 'btn go', textContent: CLASSIC_RACK ? 'Add edited take to timeline' : 'Bounce WAV', onclick: () => bounceOne(name, bounce) });
+  const send = videoWavButton('Send edited WAV to Video', btn => bounceOne(name, btn, true));
   const source = CLASSIC_RACK ? el('button', { className: 'btn', textContent: 'Add source to timeline', onclick: () => busy(source, 'Adding…', () => window.vtxClassicSync.placeSource('take', t.file)) }) : null;
   const remove = el('button', { className: 'btn warn', textContent: 'Remove from studio' });
   remove.onclick = () => {
@@ -1931,7 +1950,7 @@ function buildEditor(name) {
     el('h3', { textContent: 'Audition', style: 'margin-top:14px' }),
     el('div', { className: 'bar' }, chip('loop', 'Loop', () => pads.has(name) && restartPad(name)), chip('smooth', 'Smooth seam', () => pads.has(name) && restartPad(name)), chip('keep', 'Keep'), chip('duck', 'Duck on play'), job),
     el('div', { className: 'dials row2', style: 'margin-top:10px' }, pitch.root, level.root),
-    el('div', { className: 'bar', style: 'margin-top:12px' }, auto, reset, bounce, ...(source ? [source] : []), remove), result, info);
+    el('div', { className: 'bar', style: 'margin-top:12px' }, auto, reset, bounce, ...send, ...(source ? [source] : []), remove), result, info);
   drawLoop();
   resultInfo(name);
   requestAnimationFrame(drawWave);
@@ -2235,6 +2254,7 @@ function markPart(id, on) {
 }
 function stopPart(id) { live.get(id)?.(); live.delete(id); markPart(id, false); }
 async function playPart(part, seconds) {
+  if (!classicWorkspaceVisible) return;
   const s = veh[part.id]; claim('vehicle');
   stopPart(part.id);
   const token = {}; s.token = token;
@@ -2356,6 +2376,7 @@ async function runStep(key, label, mine) {
   if (mine === flight) { flightKill(); flightKill = null; }
 }
 async function fly(steps) {
+  if (!classicWorkspaceVisible) return;
   claim('vehicle');
   stopAllVehicle(); stopAllPads();
   const mine = flight;
@@ -2465,7 +2486,8 @@ function renderPartBody(id) {
     drawDials(); persist(); playPart(part);
   } });
   const bounce = el('button', { className: 'btn go', textContent: CLASSIC_RACK ? 'Add sound to timeline' : 'Bounce WAV', onclick: e => bouncePart(part, e.currentTarget) });
-  host.replaceChildren(el('div', { className: 'bar' }, design, source), el('div', { className: 'bar' }, surprise, bounce, resetButton('Reset part', () => resetPart(id))), grid);
+  const send = videoWavButton('Send sound to Video', btn => bouncePart(part, btn, true));
+  host.replaceChildren(el('div', { className: 'bar' }, design, source), el('div', { className: 'bar' }, surprise, bounce, ...send, resetButton('Reset part', () => resetPart(id))), grid);
 }
 function renderParts() {
   if (!$('parts').children.length) return;
@@ -2514,9 +2536,11 @@ function sanitizeArr(a) {
   if (a.loop) { o.loop.on = !!a.loop.on; o.loop.start = Math.max(0, num(a.loop.start)); o.loop.end = Math.max(o.loop.start + 0.1, num(a.loop.end, 8)); }
   o.tracks = (Array.isArray(a.tracks) ? a.tracks : []).map((t, i) => ({
     id: String(t.id || 'tr' + uid()), name: String(t.name || 'Track ' + (i + 1)).slice(0, 30), color: String(t.color || TRACK_COLORS[i % TRACK_COLORS.length]),
+    ...(typeof t.sourceTrackId === 'string' && { sourceTrackId: t.sourceTrackId }),
     clips: (Array.isArray(t.clips) ? t.clips : []).map(c => ({
       id: String(c.id || uid()), take: String(c.take || ''), start: Math.max(0, num(c.start)), offset: Math.max(0, num(c.offset)), dur: Math.max(0.02, num(c.dur, 1)),
-      gain: clamp(num(c.gain), -48, 24), fadeIn: Math.max(0, num(c.fadeIn)), fadeOut: Math.max(0, num(c.fadeOut)), semi: clamp(num(c.semi), -24, 24), rev: !!c.rev, mute: !!c.mute })),
+      gain: clamp(num(c.gain), -48, 24), pan: clamp(num(c.pan), -1, 1), fadeIn: Math.max(0, num(c.fadeIn)), fadeOut: Math.max(0, num(c.fadeOut)), semi: clamp(num(c.semi), -24, 24), rev: !!c.rev, mute: !!c.mute,
+      ...(typeof c.sourceClipId === 'string' && { sourceClipId: c.sourceClipId }) })),
   }));
   return o;
 }
@@ -2596,10 +2620,11 @@ function moveTrack(id, dir) {
   if (i < 0 || j < 0 || j >= arr.tracks.length) return;
   checkpoint(); [arr.tracks[i], arr.tracks[j]] = [arr.tracks[j], arr.tracks[i]]; changed();
 }
+function copyTrackClip({ sourceClipId, ...clip }) { return { ...clip, id: uid() }; }
 function duplicateTrack(id) {
   const t = trackOf(id); if (!t) return;
   checkpoint();
-  const n = { id: 'tr' + uid(), name: t.name + ' copy', color: t.color, clips: t.clips.map(c => ({ ...c, id: uid() })) };
+  const n = { id: 'tr' + uid(), name: t.name + ' copy', color: t.color, clips: t.clips.map(copyTrackClip) };
   arr.tracks.splice(arr.tracks.indexOf(t) + 1, 0, n); registerStrip(n, { ...mixState.strips[t.id], solo: false }); ensureLiveStrip(n.id);
   sel.track = n.id; sel.clip = null; changed();
 }
@@ -2648,7 +2673,7 @@ function splitClip(id, at) {
   const c = f.clip, r = rateOf(c), cut = at - c.start;
   if (cut < 0.03 || cut > c.dur - 0.03) return false;
   checkpoint();
-  const b = { ...c, id: uid(), start: at, dur: c.dur - cut, fadeIn: 0 }, a = c;
+  const b = { ...copyTrackClip(c), start: at, dur: c.dur - cut, fadeIn: 0 }, a = c;
   if (c.rev) { b.offset = c.offset; a.offset = c.offset + (c.dur - cut) * r; }
   else b.offset = c.offset + cut * r;
   a.dur = cut; a.fadeOut = 0;
@@ -2657,14 +2682,14 @@ function splitClip(id, at) {
 function duplicateClip(id, times = 1) {
   const f = clipOf(id); if (!f) return;
   checkpoint(); let at = f.clip.start + f.clip.dur, last = null;
-  for (let i = 0; i < times; i++) { last = { ...f.clip, id: uid(), start: at }; f.track.clips.push(last); at += f.clip.dur; }
+  for (let i = 0; i < times; i++) { last = { ...copyTrackClip(f.clip), start: at }; f.track.clips.push(last); at += f.clip.dur; }
   if (last) sel.clip = last.id; changed();
 }
 function chopClip(id, n) {
   const f = clipOf(id); if (!f || n < 2) return;
   checkpoint(); const c = f.clip, r = rateOf(c), part = c.dur / n, out = [];
   for (let i = 0; i < n; i++) {
-    const p = { ...c, id: i ? uid() : c.id, start: c.start + i * part, dur: part, fadeIn: i ? 0 : c.fadeIn, fadeOut: i < n - 1 ? 0 : c.fadeOut };
+    const p = { ...(i ? copyTrackClip(c) : c), start: c.start + i * part, dur: part, fadeIn: i ? 0 : c.fadeIn, fadeOut: i < n - 1 ? 0 : c.fadeOut };
     p.offset = c.rev ? c.offset + (n - 1 - i) * part * r : c.offset + i * part * r; out.push(p);
   }
   f.track.clips.splice(f.track.clips.indexOf(c), 1, ...out); sel.clip = out[0].id; changed();
@@ -2697,12 +2722,20 @@ function playClip(c, dest, clip, when, skip = 0, cap = Infinity) {
   if (inFade) g.gain.linearRampToValueAtTime(gain, when + (fi - skip));
   const end = when + dur;
   if (fo > 0 && Math.min(clip.dur, cap) >= clip.dur - 1e-6) { g.gain.setValueAtTime(gain, Math.max(when + (inFade ? fi - skip : 0), end - fo)); g.gain.linearRampToValueAtTime(0, end); }
-  src.connect(g); g.connect(dest); src.start(when, off, dur * rate);
-  return { src, g };
+  src.connect(g);
+  let pan;
+  if (clip.pan) {
+    pan = makePanner(c);
+    pan.set(clip.pan);
+    g.connect(pan.input);
+    pan.output.connect(dest);
+  } else g.connect(dest);
+  src.start(when, off, dur * rate);
+  return { src, g, release: () => { g.disconnect(); pan?.output.disconnect(); } };
 }
 
 // ---------- transport: a scheduler that stays a little ahead of the audio clock ----------
-const eng = { playing: false, passes: [], sched: null, timer: 0, nodes: new Set() };
+const eng = { playing: false, ticket: null, passes: [], sched: null, timer: 0, nodes: new Set() };
 const LOOKAHEAD = 0.4;
 async function decodeUsed() {
   await window.vtxClassicSync?.catalogReady;
@@ -2715,9 +2748,12 @@ function arrPos() {
   return Math.max(p.from, Math.min(p.to, p.from + now - p.t0));
 }
 async function arrPlay() {
-  if (eng.playing) return;
+  if (eng.playing || !classicWorkspaceVisible) return;
   audio(); claim('tracks'); eng.playing = true; eng.passes = [];   // claimed first so a second tap cannot start a second player
-  try { await decodeUsed(); } catch { eng.playing = false; say('Could not read one of the clips.'); return; }
+  const ticket = eng.ticket = {};
+  try { await decodeUsed(); }
+  catch { if (eng.ticket === ticket) { eng.playing = false; say('Could not read one of the clips.'); } return; }
+  if (!eng.playing || eng.ticket !== ticket) return;
   for (const t of arr.tracks) ensureLiveStrip(t.id);
   const loop = arr.loop.on && arr.loop.end > arr.loop.start + 0.05;
   let from = arr.pos; if (loop && (from < arr.loop.start || from >= arr.loop.end)) from = arr.loop.start;
@@ -2773,7 +2809,7 @@ function scheduleWindow(p, a, b, first) {
       else if (first && cs < a && ce > a) { skip = a - cs; when = p.t0 + (a - p.from); }
       else continue;
       const n = playClip(ctx, dest, c, Math.max(when, ctx.currentTime), skip + Math.max(0, ctx.currentTime - when), p.to - cs);
-      if (n) { eng.nodes.add(n); n.src.onended = () => { eng.nodes.delete(n); try { n.g.disconnect(); } catch {} }; }
+      if (n) { eng.nodes.add(n); n.src.onended = () => { eng.nodes.delete(n); try { n.release(); } catch {} }; }
     }
   }
   if (arr.metro) {
@@ -2785,7 +2821,7 @@ function click(when, accent) {
   const o = ctx.createOscillator(), g = ctx.createGain();
   o.frequency.value = accent ? 1500 : 1000;
   g.gain.setValueAtTime(0.0001, when); g.gain.exponentialRampToValueAtTime(accent ? 0.3 : 0.18, when + 0.002); g.gain.exponentialRampToValueAtTime(0.0001, when + 0.05);
-  o.connect(g).connect(ctx.destination); o.start(when); o.stop(when + 0.06);   // straight to the output, so it never reaches the meters or a bounce
+  o.connect(g).connect(rackOutput || ctx.destination); o.start(when); o.stop(when + 0.06);   // goes to the monitor without entering the mix
 }
 
 // =====================================================================================
@@ -2986,6 +3022,7 @@ function renderInspector() {
     const D = takes.get(c.take)?.raw?.duration ?? 60;
     const dials = el('div', { className: 'dials' },
       dialFor({ label: 'Gain', min: -24, max: 12, step: 0.5, fine: 0.1, fmt: fmtDb, def: 0 }, c.gain, set('gain'), 64).root,
+      dialFor({ label: 'Pan', min: -1, max: 1, step: 0.05, fine: 0.01, fmt: v => v ? Math.round(Math.abs(v) * 100) + (v < 0 ? ' L' : ' R') : 'Centre', def: 0 }, c.pan ?? 0, set('pan'), 64).root,
       dialFor({ label: 'Pitch', min: -24, max: 24, step: 1, fine: 0.1, fmt: v => (v > 0 ? '+' : '') + round(v, 1) + ' st', def: 0 }, c.semi, set('semi'), 64).root,
       dialFor({ label: 'Fade in', min: 0, max: 4000, step: 50, fine: 5, fmt: v => v + ' ms', def: 0 }, c.fadeIn, set('fadeIn'), 64).root,
       dialFor({ label: 'Fade out', min: 0, max: 4000, step: 50, fine: 5, fmt: v => v + ' ms', def: 0 }, c.fadeOut, set('fadeOut'), 64).root,
@@ -3138,6 +3175,7 @@ function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = 
 
 // ---------- running a scene ----------
 async function startScene(scene) {
+  if (!classicWorkspaceVisible) return;
   audio(); claim('scene');
   const fade = FADES[scene.fade];
   for (const h of [...running.values()]) if (h.scene.id !== scene.id) stopHandle(h, fade);   // crossfade from whatever is playing
@@ -3258,6 +3296,7 @@ function renderScene() {
   const len = dialFor(SD_LEN, sc.len, v => { sc.len = v; persist(); }, 76);
   const reroll = el('button', { className: 'btn', textContent: 'New variation', onclick: () => { sc.seed = (Math.random() * 2 ** 31) | 0; persist(); say('Random layers will fall differently in the next bounce.'); } });
   const bounce = el('button', { className: 'btn go', textContent: CLASSIC_RACK ? 'Add layers to timeline' : 'Bounce scene WAV', onclick: e => bounceScene(sc, e.currentTarget) });
+  const send = videoWavButton('Send scene to Video', btn => bounceScene(sc, btn, true));
   w.replaceChildren(
     card('Scene', el('div', { className: 'bar' }, names, add), el('div', { style: 'margin-top:8px' }, nameBox),
       el('div', { className: 'dials row2', style: 'margin-top:12px' }, lvl.root, fade.root),
@@ -3265,7 +3304,7 @@ function renderScene() {
       el('p', { className: 'note', textContent: CLASSIC_RACK ? 'Scenes use the Ambience channel under Source effects.' : 'Starting another scene crossfades from the one playing, over the Fade time. Scenes play through the Ambience strip on the Mix bench.' })),
     layersCard,
     card(CLASSIC_RACK ? 'Render ambience' : 'Bounce', el('p', { className: 'note', style: 'margin:0 0 10px', textContent: CLASSIC_RACK ? 'Render the layers and source effects as one WAV clip.' : 'Prints the scene through the Ambience strip and the master, so you hear what the Mix bench makes. The same variation gives the same file.' }),
-      el('div', { className: 'dials row2' }, len.root), el('div', { className: 'bar', style: 'margin-top:12px' }, reroll, bounce)));
+      el('div', { className: 'dials row2' }, len.root), el('div', { className: 'bar', style: 'margin-top:12px' }, reroll, bounce, ...send)));
   sceneButtons();
 }
 function layerCard(sc, layer) {
@@ -3331,7 +3370,7 @@ function masterCard() {
     el('p', { className: 'note', textContent: 'Loudness is measured in this page from the output, K-weighted and gated as in ITU-R BS.1770. Guidance in Wwise material is about −24 LUFS for console and −18 for mobile, true peak no higher than −1 dBTP. Check a final master in a certified meter.' }));
   return card;
 }
-function panic() { player.pause(); stopAllVehicle(); stopAllPads(); stopScenes(); say('Everything stopped.'); }
+function panic() { player.pause(); arrPause(); stopAllVehicle(); stopAllPads(); stopScenes(); say('Everything stopped.'); }
 function paintMaster() {
   if (!me.mom) return;
   me.mom.textContent = lufsText(LM.mom); me.short.textContent = lufsText(LM.short); me.int.textContent = lufsText(LM.int);
@@ -3593,10 +3632,14 @@ const safe = s => stem(s).replace(/[^\w\-]+/g, '_').replace(/^_+|_+$/g, '') || '
 const wavBits = () => prefs.bits16 ? 16 : 24;
 
 // ---------- bounces ----------
-async function bounceOne(name, btn) {
+function videoWavButton(label, bounce) {
+  return CLASSIC_WORKSPACE ? [el('button', { type: 'button', className: 'btn', textContent: label, onclick: event => bounce(event.currentTarget) })] : [];
+}
+
+async function bounceOne(name, btn, send = false) {
   await busy(btn, 'Bouncing…', async () => {
     audio();
-    await outputSound(safe(takeLabel(name)), await bounceBuffer(name, ctx));
+    await outputSound(safe(takeLabel(name)) + (send ? '_edited' : ''), await bounceBuffer(name, ctx), send);
   });
 }
 async function bounceKept(btn) {
@@ -3609,10 +3652,10 @@ async function bounceKept(btn) {
     await deliver(files, 'vtx-kept-takes.zip');
   });
 }
-async function bouncePart(part, btn) {
+async function bouncePart(part, btn, send = false) {
   await busy(btn, 'Bouncing…', async () => {
     audio();
-    await outputSound('Phantom_' + safe(part.name), await renderPart(part));
+    await outputSound('Phantom_' + safe(part.name), await renderPart(part), send);
   });
 }
 async function bounceAllParts(btn) {
@@ -3653,16 +3696,17 @@ async function renderSceneAudio(sc) {
   }
   return off.startRendering();
 }
-async function bounceScene(sc, btn) {
+async function bounceScene(sc, btn, send = false) {
   if (!sc.layers.some(l => l.on && takes.has(l.take))) { say('Add a layer with a take first.'); return; }
   await busy(btn, 'Rendering…', async () => {
-    await outputSound('Scene_' + safe(sc.name), await renderSceneAudio(sc));
+    await outputSound('Scene_' + safe(sc.name), await renderSceneAudio(sc), send);
   });
 }
-async function outputSound(name, buffer) {
+async function outputSound(name, buffer, send = false) {
   if (!buffer) throw new Error('Could not read the selected source audio.');
   const wav = encodeWav(buffer, wavBits());
   if (CLASSIC_RACK) await window.vtxClassicSync.placeRendered(name + '.wav', wav, buffer.duration);
+  else if (send) await window.vtxClassicSync.sendRendered(name + '.wav', wav, buffer.duration);
   else await deliver([{ name: name + '.wav', blob: wav }], name + '.zip');
 }
 

@@ -210,13 +210,15 @@ function snapshot(project, assets, resolveUrl) {
     };
   }).filter((clip) => clip.duration > 0 && clip.track);
   const duration = Math.max(0, number(project?.duration), ...clips.map((clip) => clip.start + clip.duration));
-  const solo = [...tracks.values()].some((track) => track.solo);
-  const visualSolo = [...tracks.values()].some((track) => track.kind === 'video' && track.solo);
+  const solo = [...tracks.values()].some((track) => track.solo || track.audioSolo);
+  const visualSolo = [...tracks.values()].some((track) => track.kind === 'video' && (track.solo || track.videoSolo));
   const picture = clips.filter((clip) =>
-    !clip.muted && clip.track.kind === 'video' && !clip.track.muted && (!visualSolo || clip.track.solo)
+    !clip.muted && clip.track.kind === 'video' && !clip.track.muted && !clip.track.videoHidden &&
+    (!visualSolo || clip.track.solo || clip.track.videoSolo)
     && ['video', 'image'].includes(clip.kind));
   const sound = clips.filter((clip) =>
-    !clip.muted && !clip.track.muted && (!solo || clip.track.solo) && ['audio', 'video'].includes(clip.kind));
+    !clip.muted && !clip.audioMuted && !clip.track.muted && !clip.track.audioMuted &&
+    (!solo || clip.track.solo || clip.track.audioSolo) && ['audio', 'video'].includes(clip.kind));
   return { clips, duration, picture, sound };
 }
 
@@ -1205,7 +1207,8 @@ export function createMediaEngine({
     let failure = null;
     try {
       const clips = trackId
-        ? project.clips.filter((clip) => clip.trackId === trackId && ['audio', 'video'].includes(clip.kind))
+        ? project.clips.filter((clip) => clip.trackId === trackId && !clip.muted && !clip.audioMuted &&
+          !clip.track.muted && !clip.track.audioMuted && ['audio', 'video'].includes(clip.kind))
         : project.sound;
       const audio = await prepareAudio(clips);
       const length = Math.ceil(project.duration * sampleRate);

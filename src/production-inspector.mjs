@@ -176,8 +176,9 @@ function drawClip(ui, node, input) {
       ui.number('Gain', numberOr(clip.gain, 1), 0, 4, .05, set('gain')),
       ui.number('Pan', numberOr(clip.pan, 0), -1, 1, .05, set('pan')),
       ui.number('Effect strength', numberOr(clip.intensity, .65), 0, 1, .05, set('intensity')),
-      ui.check('Mute clip', clip.muted, set('muted')),
+      ui.check(picture?'Hide picture and sound':'Mute clip', clip.muted, set('muted')),
     ];
+    if (asset?.kind === 'video') fields.push(ui.check('Mute source audio',clip.audioMuted,set('audioMuted')));
     if (asset?.kind === 'audio') fields.push(ui.check('Reverse audio', clip.reverse, set('reverse')));
     node.append(rememberGroup(ui, expanded, 'Sound', ...fields));
   }

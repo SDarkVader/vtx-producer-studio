@@ -104,7 +104,11 @@ function normalizeFilm(data, id) {
   }).map((track, index) => ({
     ...track, name: label(track.name, `${track.kind === 'video' ? 'Video' : 'Audio'} ${index + 1}`),
     gain: clamp(number(track.gain, 1), 0, 4), pan: clamp(number(track.pan), -1, 1),
-    muted: Boolean(track.muted), solo: Boolean(track.solo),
+    muted: track.kind==='audio' && Boolean(track.muted), solo: track.kind==='audio' && Boolean(track.solo),
+    ...(track.kind==='video' ? {
+      audioMuted: Boolean(track.audioMuted ?? track.muted), audioSolo: Boolean(track.audioSolo ?? track.solo),
+      videoHidden: Boolean(track.videoHidden ?? track.muted), videoSolo: Boolean(track.videoSolo ?? track.solo),
+    } : {}),
   }));
   const clipIds = new Set();
   project.clips = list(saved.clips).filter(clip => {
@@ -229,6 +233,15 @@ export function sequenceEnd(project) {
   return end;
 }
 
+export function withoutRadioLink(entry) {
+  const copy=clone(entry);
+  delete copy.radioTrackId;
+  delete copy.radioClipId;
+  delete copy.radioSignature;
+  delete copy.audioSourceClipId;
+  return copy;
+}
+
 export function splitClip(project, id, time) {
   const index = list(project.clips).findIndex(clip => clip.id === id);
   const clip = project.clips[index];
@@ -239,7 +252,7 @@ export function splitClip(project, id, time) {
 
   const rate = number(clip.rate, 1);
   const left = { ...clone(clip), duration: cut, fadeOut: 0 };
-  const right = { ...clone(clip), id: uid(), start: ms(clip.start + cut), duration: rightDuration, fadeIn: 0 };
+  const right = { ...withoutRadioLink(clip), id: uid(), start: ms(clip.start + cut), duration: rightDuration, fadeIn: 0 };
   if (clip.reverse) left.in = ms(clip.in + rightDuration * rate);
   else right.in = ms(clip.in + cut * rate);
 
@@ -267,10 +280,10 @@ export function copyTracks(source, target, kinds = KINDS) {
     if (!included.has(track.kind)) continue;
     const id = uid();
     trackIds.set(track.id, id);
-    result.tracks.push({ ...clone(track), id });
+    result.tracks.push({ ...withoutRadioLink(track), id });
   }
   const added = list(source?.clips).filter(clip => trackIds.has(clip.trackId)).map(clip => ({
-    ...clone(clip), id: uid(), trackId: trackIds.get(clip.trackId),
+    ...withoutRadioLink(clip), id: uid(), trackId: trackIds.get(clip.trackId),
   }));
   result.clips.push(...added);
   includeMedia(result, added.map(clip => clip.assetId));
