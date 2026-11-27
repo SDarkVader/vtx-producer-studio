@@ -191,6 +191,7 @@ canvas.wave{height:150px;touch-action:pan-y}
 .tclip.sel .hd{display:block;background:#ffca7233}
 .tclip .hd.l{left:0;cursor:w-resize}.tclip .hd.r{right:0;cursor:e-resize}
 .tl-playhead{position:absolute;top:0;bottom:0;left:0;width:2px;margin-left:-1px;background:var(--hot);pointer-events:none;z-index:3}
+body[data-shared-transport] .tl-ruler{touch-action:none;cursor:ew-resize}
 .tl-loop{position:absolute;top:28px;bottom:0;background:#ffca720f;border-left:1px solid #ffca7288;border-right:1px solid #ffca7288;pointer-events:none}
 .swatch{width:36px;height:36px;border-radius:50%;border:2px solid var(--line)}
 .swatch[aria-pressed=true]{border-color:var(--ink)}
@@ -508,6 +509,10 @@ const CLASSIC_EMBED = location.protocol !== 'file:' && window.parent !== window 
 const CLASSIC_RACK = CLASSIC_EMBED && classicQuery.get('rack') === '1';
 const CLASSIC_WORKSPACE = CLASSIC_EMBED && !CLASSIC_RACK;
 const CLASSIC_DOCK = CLASSIC_WORKSPACE && classicQuery.get('dock') === '1';
+const sharedTransport = {
+  linked: false, playing: false, starting: false, time: 0, sampledAt: 0, duration: 0, sequence: -1, pass: null, loop: null,
+  audioReady: false, audioFailed: false, audition: false,
+};
 const requestedClassicProject = CLASSIC_EMBED ? classicQuery.get('project') : null;
 const CLASSIC_PROJECT = /^[a-zA-Z0-9_-]{1,90}$/.test(requestedClassicProject || '') ? requestedClassicProject : null;
 const CLASSIC_BAD_PROJECT = requestedClassicProject !== null && !CLASSIC_PROJECT;
@@ -1206,6 +1211,7 @@ function showNow() {
   const at = shown().indexOf(current);
   $('lcdNo').textContent = s ? `SONG ${String(at + 1).padStart(2, '0')} / ${String(shown().length).padStart(2, '0')}` : 'NO SONG';
   for (const b of $('list').querySelectorAll('button')) b.toggleAttribute('aria-current', +b.dataset.i === current);
+  if (sharedTransport.linked) arrFrame(true);
   setSession();
 }
 function select(i, remember = true, manual = false, autoplay = true) {
@@ -1238,8 +1244,16 @@ function step(delta, manual = false) {
   select(list[at < 0 ? 0 : ((at + delta) % list.length + list.length) % list.length], true, manual);
 }
 function toggle() { current < 0 ? step(1) : player.paused ? start() : player.pause(); }
-player.onplay = () => { $('play').innerHTML = icon('pause'); $('play').setAttribute('aria-label', 'Pause'); $('rackRadioPlay').textContent = 'Pause audition'; applyHiss(); };
-player.onpause = () => { $('play').innerHTML = icon('play'); $('play').setAttribute('aria-label', 'Play'); $('rackRadioPlay').textContent = 'Audition'; applyHiss(); };
+function radioState(playing) {
+  if (!sharedTransport.linked) {
+    $('play').innerHTML = icon(playing ? 'pause' : 'play');
+    $('play').setAttribute('aria-label', playing ? 'Pause' : 'Play');
+  }
+  $('rackRadioPlay').textContent = playing ? 'Pause audition' : 'Audition';
+  applyHiss();
+}
+player.onplay = () => radioState(true);
+player.onpause = () => radioState(false);
 player.addEventListener('ended', () => applyHiss());
 player.onended = () => {
   if (!classicWorkspaceVisible) return;
@@ -1252,7 +1266,7 @@ player.onerror = () => { if (songs[current]) say('That file would not play: ' + 
 player.ontimeupdate = () => {
   const t = `${mmss(player.currentTime)} / ${mmss(player.duration)}`;
   $('lcdTime').textContent = t;
-  if (Date.now() > say.until) $('nowSub').textContent = songs[current] ? t : 'Add songs on the Music bench';
+  if (!sharedTransport.linked && Date.now() > say.until) $('nowSub').textContent = songs[current] ? t : 'Add songs on the Music bench';
   if (player.duration && document.activeElement !== $('seek')) $('seek').value = player.currentTime / player.duration * 1000;
 };
 $('seek').onchange = e => { if (player.duration) player.currentTime = e.target.value / 1000 * player.duration; e.target.blur(); };
@@ -2143,6 +2157,7 @@ function claim(name) {
     setRackAudible(true);
     window.vtxClassicSync?.audition();
   }
+  if (sharedTransport.linked && name !== 'tracks') sharedTransport.audition = true;
   for (const k of Object.keys(stoppers)) if (k !== name) { try { stoppers[k](); } catch {} }
   syncSource();
 }
@@ -2592,6 +2607,8 @@ const clipOf = id => { for (const t of arr.tracks) { const c = t.clips.find(c =>
 const spb = () => 60 / arr.bpm, barLen = () => spb() * arr.beats;
 const rateOf = c => 2 ** (c.semi / 12);
 const songEnd = () => arr.tracks.reduce((m, t) => t.clips.reduce((mm, c) => c.mute ? mm : Math.max(mm, c.start + c.dur), m), 0);
+const arrangementEnd = () => arr.tracks.reduce((end, track) =>
+  track.clips.reduce((last, clip) => Math.max(last, clip.start + clip.dur), end), 0);
 function snapT(t, off = false) {
   const s = SNAPS[arr.snap][1];
   if (off || !s) return Math.max(0, t);
@@ -2761,52 +2778,168 @@ function playClip(c, dest, clip, when, skip = 0, cap = Infinity) {
 }
 
 // ---------- transport: a scheduler that stays a little ahead of the audio clock ----------
-const eng = { playing: false, ticket: null, passes: [], sched: null, timer: 0, nodes: new Set() };
+const eng = { playing: false, linked: false, ticket: null, passes: [], sched: null, timer: 0, nodes: new Set() };
 const LOOKAHEAD = 0.4;
 async function decodeUsed() {
   await window.vtxClassicSync?.catalogReady;
   for (const n of new Set(arr.tracks.flatMap(t => t.clips.map(c => c.take)))) if (takes.has(n)) await rawBuffer(n);
 }
-function arrPos() {
+function arrAudioPosition() {
   if (!eng.playing || !eng.passes.length) return arr.pos;
   const now = ctx.currentTime; let p = eng.passes[0];
   for (const q of eng.passes) if (q.t0 <= now) p = q;
   return Math.max(p.from, Math.min(p.to, p.from + now - p.t0));
 }
-async function arrPlay() {
+const transportNow = () => performance.timeOrigin + performance.now();
+const timelinePlaying = () => sharedTransport.linked ? (sharedTransport.playing || sharedTransport.starting) : eng.playing;
+const timelineEnd = () => sharedTransport.linked ? Math.max(sharedTransport.duration, arrangementEnd()) : songEnd();
+const timelineLoop = () => sharedTransport.linked ? sharedTransport.loop : arr.loop;
+const timelineHome = () => timelineLoop()?.on ? timelineLoop().start : 0;
+function arrPos() {
+  if (!sharedTransport.linked) return arrAudioPosition();
+  const lead = sharedTransport.playing ? Math.max(0, transportNow() - sharedTransport.sampledAt) / 1000 : 0;
+  return Math.min(Math.max(sharedTransport.duration, sharedTransport.time), sharedTransport.time + lead);
+}
+function reportSharedAudio(playing) {
+  if (sharedTransport.audioReady === playing) return;
+  sharedTransport.audioReady = playing;
+  window.vtxClassicSync?.transport('audio-ready', { playing, time: arrPos(), pass: sharedTransport.pass });
+}
+async function arrPlay(linked = false) {
   if (eng.playing || !classicWorkspaceVisible) return;
-  audio(); claim('tracks'); eng.playing = true; eng.passes = [];   // claimed first so a second tap cannot start a second player
+  audio(); claim('tracks'); eng.playing = true; eng.linked = linked; eng.passes = [];   // claimed first so a second tap cannot start a second player
   const ticket = eng.ticket = {};
   try { await decodeUsed(); }
-  catch { if (eng.ticket === ticket) { eng.playing = false; say('Could not read one of the clips.'); } return; }
+  catch {
+    if (eng.ticket === ticket) {
+      stopArrPlayback();
+      if (linked) sharedTransport.audioFailed = true;
+      say('Could not read one of the clips.');
+    }
+    return;
+  }
   if (!eng.playing || eng.ticket !== ticket) return;
+  if (linked && ctx.state !== 'running') {
+    stopArrPlayback();
+    return;
+  }
   for (const t of arr.tracks) ensureLiveStrip(t.id);
-  const loop = arr.loop.on && arr.loop.end > arr.loop.start + 0.05;
+  const loop = !linked && arr.loop.on && arr.loop.end > arr.loop.start + 0.05;
   let from = arr.pos; if (loop && (from < arr.loop.start || from >= arr.loop.end)) from = arr.loop.start;
-  const p = { from, to: loop ? arr.loop.end : Infinity, t0: ctx.currentTime + 0.08 };
+  const lead = linked ? 0.03 : 0.08;
+  if (linked) from = arrPos() + lead;
+  const p = { from, to: loop ? arr.loop.end : Infinity, t0: ctx.currentTime + lead };
   eng.passes = [p]; eng.sched = { pass: p, cursor: from, first: true };
   eng.timer = setInterval(arrTick, 50); arrTick(); syncTransport();
+  if (linked) reportSharedAudio(true);
 }
 function stopNodes() {
   const now = ctx.currentTime;
   for (const n of eng.nodes) { try { n.g.gain.cancelScheduledValues(now); n.g.gain.setTargetAtTime(0, now, 0.008); n.src.stop(now + 0.05); } catch {} }
   eng.nodes.clear();
 }
+function stopArrPlayback({ keepReady = false } = {}) {
+  clearInterval(eng.timer);
+  eng.playing = false; eng.ticket = null; eng.passes = []; eng.sched = null;
+  if (eng.nodes.size) stopNodes();
+  if (!keepReady) reportSharedAudio(false);
+}
 function arrPause() {
   if (!eng.playing) return;
-  arr.pos = arrPos(); clearInterval(eng.timer); eng.playing = false; stopNodes(); persist(); syncTransport();
+  arr.pos = arrPos(); stopArrPlayback(); persist(); syncTransport();
 }
 function arrStop(rewind = true) {
-  if (eng.playing) { clearInterval(eng.timer); eng.playing = false; stopNodes(); }
+  stopArrPlayback();
   if (rewind) arr.pos = arr.loop.on ? arr.loop.start : 0;
   persist(); syncTransport();
 }
 function arrSeek(t) {
   t = Math.max(0, t);
-  if (eng.playing) { clearInterval(eng.timer); eng.playing = false; stopNodes(); arr.pos = t; arrPlay(); }
+  if (eng.playing) { stopArrPlayback(); arr.pos = t; arrPlay(); }
   else { arr.pos = t; persist(); syncTransport(); }
 }
-const arrToggle = () => eng.playing ? arrPause() : arrPlay();
+function timelineCommand(action, time = arrPos()) {
+  if (sharedTransport.linked && window.vtxClassicSync) {
+    if (action === 'play') audio();
+    window.vtxClassicSync.transport(action, { time });
+    return;
+  }
+  if (action === 'play') void arrPlay();
+  else if (action === 'pause') arrPause();
+  else if (action === 'stop') arrStop(true);
+  else if (action === 'seek') arrSeek(time);
+}
+const arrToggle = () => timelineCommand(timelinePlaying() ? 'pause' : 'play');
+function setTimelineLoop(enabled) {
+  arr.loop.on = enabled;
+  if (sharedTransport.linked) {
+    window.vtxClassicSync?.transport('loop', { enabled, start: arr.loop.start, end: arr.loop.end });
+  } else if (eng.playing) { arrPause(); void arrPlay(); }
+}
+let reportedRange;
+function publishTransportRange(force = false) {
+  if (!CLASSIC_DOCK || !window.vtxClassicSync) return;
+  const clips = arr.tracks.flatMap(track => track.clips);
+  const distinct = values => [...new Set(values.filter(value => typeof value === 'string'))].sort();
+  const data = { duration: arrangementEnd(), sourceClipIds: distinct(clips.map(clip => clip.sourceClipId)),
+    radioClipIds: distinct(clips.map(clip => clip.id)) };
+  const signature = JSON.stringify(data);
+  if (!force && signature === reportedRange) return;
+  reportedRange = signature;
+  window.vtxClassicSync.transport('range', data);
+}
+function applySharedTransport(message) {
+  const { intent, time, duration, playing, starting, sampledAt, sequence, pass, loop } = message;
+  if (!CLASSIC_DOCK || !['play', 'pause', 'seek', 'clock'].includes(intent) ||
+      !Number.isFinite(time) || time < 0 || typeof playing !== 'boolean' ||
+      (Number.isSafeInteger(sequence) && sequence <= sharedTransport.sequence)) return;
+  const previousDuration = sharedTransport.duration, wasPlaying = sharedTransport.playing, wasStarting = sharedTransport.starting;
+  const passChanged = Number.isSafeInteger(pass) && pass !== sharedTransport.pass;
+  const oldLoop = timelineLoop();
+  const range = Number.isFinite(duration) ? Math.max(0, duration) : previousDuration;
+  const now = transportNow();
+  if (!sharedTransport.linked) {
+    stopArrPlayback();
+    sharedTransport.linked = true;
+    $('prev').setAttribute('aria-label', 'Go to project start');
+    $('next').setAttribute('aria-label', 'Go to project end');
+    document.body.dataset.sharedTransport = 'true';
+  }
+  if (Number.isSafeInteger(sequence)) sharedTransport.sequence = sequence;
+  if (passChanged) {
+    sharedTransport.pass = pass;
+    sharedTransport.audioReady = false;
+  }
+  if (loop && typeof loop.enabled === 'boolean' && Number.isFinite(loop.start) && Number.isFinite(loop.end))
+    sharedTransport.loop = { on: loop.enabled, start: Math.max(0, loop.start), end: Math.max(0, loop.end) };
+  Object.assign(sharedTransport, {
+    playing, starting: starting === true, time, duration: range,
+    sampledAt: Number.isFinite(sampledAt) && Math.abs(now - sampledAt) < 5000 ? Math.min(now, sampledAt) : now,
+  });
+  arr.pos = time;
+  if (!playing) {
+    if (eng.linked) stopArrPlayback();
+    sharedTransport.audition = false;
+  } else {
+    const restart = intent === 'play' || intent === 'seek' || !wasPlaying || passChanged;
+    if (restart) {
+      sharedTransport.audition = false;
+      sharedTransport.audioFailed = false;
+    }
+    const drift = eng.passes.length && ctx.currentTime > eng.passes[0].t0 + 0.08 &&
+      Math.abs(arrAudioPosition() - arrPos()) > 0.12;
+    if (!sharedTransport.audition && !sharedTransport.audioFailed && (restart || drift || !eng.playing)) {
+      if (eng.playing) stopArrPlayback({ keepReady: true });
+      void arrPlay(true);
+    }
+  }
+  const nextLoop = timelineLoop();
+  if (TR.inner && (range !== previousDuration || oldLoop?.on !== nextLoop?.on ||
+    oldLoop?.start !== nextLoop?.start || oldLoop?.end !== nextLoop?.end)) sizeTrackTimeline();
+  if (intent !== 'clock' || playing !== wasPlaying || sharedTransport.starting !== wasStarting ||
+      range !== previousDuration || oldLoop?.on !== nextLoop?.on) syncTransport();
+  else if (!playing) arrFrame(true);
+}
 function arrTick() {
   if (!eng.playing || !ctx) return;
   const now = ctx.currentTime, ahead = now + LOOKAHEAD, s = eng.sched;
@@ -2821,7 +2954,7 @@ function arrTick() {
     break;
   }
   while (eng.passes.length > 1 && eng.passes[1].t0 <= now - 0.5) eng.passes.shift();
-  if (s.pass.to === Infinity && arrPos() > songEnd() + 1.5) { arrStop(true); say('End of the song.'); }
+  if (!eng.linked && s.pass.to === Infinity && arrPos() > songEnd() + 1.5) { arrStop(true); say('End of the song.'); }
 }
 function scheduleWindow(p, a, b, first) {
   const strips = A.strips;
@@ -2893,9 +3026,9 @@ function buildTracks() {
   TR.lcd = el('div', { className: 'lcd tlcd' }, el('div', { className: 'no', id: 'tPos' }), el('div', { className: 'big', id: 'tClock' }));
   const ib = (id, label, glyph, fn) => { const b = el('button', { className: 'ib', id, ariaLabel: label }); b.innerHTML = icon(glyph); b.onclick = fn; return b; };
   TR.play = ib('tPlay', 'Play', 'play', arrToggle);
-  const stop = el('button', { className: 'ib', id: 'tStop', ariaLabel: 'Stop and return' }); stop.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M6 6h12v12H6z"/></svg>'; stop.onclick = () => arrStop(true);
+  const stop = el('button', { className: 'ib', id: 'tStop', ariaLabel: 'Stop and return' }); stop.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M6 6h12v12H6z"/></svg>'; stop.onclick = () => timelineCommand('stop');
   const chip = (label, get, set) => { const c = el('button', { className: 'chip', textContent: label }); c.setAttribute('aria-pressed', get()); c.onclick = () => { set(!get()); c.setAttribute('aria-pressed', get()); persist(); syncTransport(); }; return c; };
-  TR.loopChip = chip('Loop', () => arr.loop.on, v => { arr.loop.on = v; if (eng.playing) { arrPause(); arrPlay(); } });
+  TR.loopChip = chip('Loop', () => !!timelineLoop()?.on, setTimelineLoop);
   const dials = el('div', { className: 'dials row3' },
     dialFor({ label: 'Tempo', min: 40, max: 240, step: 1, fine: 0.1, fmt: v => round(v, 1) + ' bpm', def: 120 }, arr.bpm, v => { checkpoint('bpm'); arr.bpm = v; persist(); renderTimeline(); }, 64).root,
     dialFor({ label: 'Snap', list: SNAPS.map(s => s[1]), text: SNAPS.map(s => s[0]), def: 2 }, arr.snap, v => { arr.snap = v; persist(); }, 64).root,
@@ -2909,7 +3042,12 @@ function buildTracks() {
       { label: 'Duplicate', off: !hasClip(), run: () => duplicateClip(sel.clip) }, { label: 'Repeat four times', off: !hasClip(), run: () => duplicateClip(sel.clip, 4) },
       { label: 'Chop into 4', off: !hasClip(), run: () => chopClip(sel.clip, 4) }, { label: 'Chop into 8', off: !hasClip(), run: () => chopClip(sel.clip, 8) },
       { label: 'Reverse', off: !hasClip(), run: () => { const c = clipOf(sel.clip).clip; editClip(c.id, { rev: !c.rev }); changed(); } },
-      { label: 'Loop around this clip', off: !hasClip(), run: () => { const c = clipOf(sel.clip).clip; arr.loop = { on: true, start: c.start, end: c.start + c.dur }; changed(); syncTransport(); } },
+      { label: 'Loop around this clip', off: !hasClip(), run: () => {
+        const c = clipOf(sel.clip).clip;
+        arr.loop = { on: true, start: c.start, end: c.start + c.dur };
+        if (sharedTransport.linked) setTimelineLoop(true);
+        changed(); syncTransport();
+      } },
       '-', { label: 'Delete clip', off: !hasClip(), run: () => deleteClip(sel.clip) }]),
     menu('Track', () => [{ label: 'New track', run: () => newTrack() }, { label: 'Duplicate track', off: !hasTrack(), run: () => duplicateTrack(sel.track) },
       { label: 'Move up', off: !hasTrack(), run: () => moveTrack(sel.track, -1) }, { label: 'Move down', off: !hasTrack(), run: () => moveTrack(sel.track, 1) },
@@ -2918,7 +3056,7 @@ function buildTracks() {
       { label: 'Seamless loop of the loop range', off: !(arr.loop.end > arr.loop.start), run: () => bounceLoop() }]),
     menu('Save', () => [{ label: 'Save a save point now', run: () => savePoint('Save point') }, { label: 'Reset tempo, snap, zoom and loop', run: resetTimeline }, ...savePoints().slice(0, 8).map(p => ({ label: 'Restore: ' + p.name + ' · ' + new Date(p.t).toLocaleTimeString(), run: () => restorePoint(p) }))]),
     TR.undoB, TR.redoB);
-  w.append(card(TR.lcd, el('div', { className: 'bar', style: 'margin-top:10px' }, ib('tHome', 'Back to the start', 'prev', () => arrSeek(arr.loop.on ? arr.loop.start : 0)), TR.play, stop, TR.loopChip,
+  w.append(card(TR.lcd, el('div', { className: 'bar', style: 'margin-top:10px' }, ib('tHome', 'Back to the start', 'prev', () => timelineCommand('seek', timelineHome())), TR.play, stop, TR.loopChip,
     chip('Click', () => arr.metro, v => arr.metro = v), chip('Follow', () => arr.follow, v => arr.follow = v)), el('div', { style: 'margin-top:12px' }, dials), el('div', { style: 'margin-top:12px' }, menus), TR.imp, TR.stems));
   // timeline
   TR.heads = el('div', { className: 'tl-heads' });
@@ -2966,8 +3104,6 @@ function renderHeads() {
 }
 function renderTimeline() {
   if (!TR.lanes) return;
-  const W = Math.max(TR.scroll.clientWidth || 300, Math.ceil((Math.max(songEnd(), arr.loop.on ? arr.loop.end : 0) + 20) * zoomPx()));
-  TR.inner.style.width = W + 'px';
   const beatPx = spb() * zoomPx();
   TR.lanes.style.setProperty('--beat', beatPx + 'px'); TR.lanes.style.setProperty('--bar', beatPx * arr.beats + 'px');
   TR.lanes.style.height = arr.tracks.length * LANE + 'px';
@@ -2975,9 +3111,18 @@ function renderTimeline() {
     const lane = el('div', { className: 'tl-lane' + (sel.track === t.id ? ' sel' : '') }); lane.dataset.id = t.id;
     for (const c of t.clips) lane.append(clipEl(c, t)); return lane;
   }));
-  TR.loopBox.hidden = !arr.loop.on;
-  TR.loopBox.style.left = arr.loop.start * zoomPx() + 'px'; TR.loopBox.style.width = (arr.loop.end - arr.loop.start) * zoomPx() + 'px';
-  drawRuler(); arrFrame(true);
+  sizeTrackTimeline(); arrFrame(true); publishTransportRange();
+}
+function sizeTrackTimeline() {
+  const loop = timelineLoop();
+  const W = Math.max(TR.scroll.clientWidth || 300, Math.ceil((Math.max(timelineEnd(), loop?.on ? loop.end : 0) + 20) * zoomPx()));
+  TR.inner.style.width = W + 'px';
+  TR.loopBox.hidden = !loop?.on;
+  if (loop) {
+    TR.loopBox.style.left = loop.start * zoomPx() + 'px';
+    TR.loopBox.style.width = (loop.end - loop.start) * zoomPx() + 'px';
+  }
+  drawRuler();
 }
 function clipEl(c, t) {
   const d = el('div', { className: 'tclip' + (sel.clip === c.id ? ' sel' : '') + (c.mute ? ' muted' : '') });
@@ -3008,7 +3153,8 @@ function drawRuler() {
   cv.style.width = W + 'px'; if (cv.width !== W * dpr) { cv.width = W * dpr; cv.height = H * dpr; }
   const g = cv.getContext('2d'), x0 = TR.scroll.scrollLeft, px = zoomPx(), bl = barLen();
   g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
-  if (arr.loop.on) { g.fillStyle = 'rgba(255,202,114,.25)'; g.fillRect(arr.loop.start * px - x0, 0, (arr.loop.end - arr.loop.start) * px, H); }
+  const loop = timelineLoop();
+  if (loop?.on) { g.fillStyle = 'rgba(255,202,114,.25)'; g.fillRect(loop.start * px - x0, 0, (loop.end - loop.start) * px, H); }
   g.font = '10px ui-monospace,Menlo,monospace'; g.fillStyle = '#93b6bc'; g.strokeStyle = '#2b5560';
   const every = bl * px < 40 ? Math.ceil(40 / (bl * px)) : 1;
   for (let b = Math.floor(x0 / px / bl); b * bl * px < x0 + W; b++) {
@@ -3019,20 +3165,34 @@ function drawRuler() {
   }
 }
 function arrFrame(force) {
-  if (!TR.lanes || (!eng.playing && !force)) return;
+  if (!TR.lanes || (!timelinePlaying() && !force)) return;
   const pos = arrPos(), x = pos * zoomPx();
   TR.playhead.style.transform = `translateX(${x}px)`;
   $('tPos').textContent = `BAR ${posText(pos)}  ·  ${round(arr.bpm, 1)} BPM  ·  ${arr.beats}/4`;
   $('tClock').textContent = clockText(pos);
-  if (eng.playing && arr.follow) { const s = TR.scroll; if (x > s.scrollLeft + s.clientWidth * 0.85 || x < s.scrollLeft) s.scrollLeft = x - s.clientWidth * 0.15; }
-  if (activeTab === 'tracks' && Date.now() > say.until) { $('nowTitle').textContent = arr.name; $('nowSub').textContent = `${posText(pos)}  ${clockText(pos)}`; }
+  if ((timelinePlaying() || (force && sharedTransport.linked)) && arr.follow && activeTab === 'tracks') {
+    const s = TR.scroll;
+    if (s.clientWidth && (x > s.scrollLeft + s.clientWidth * 0.85 || x < s.scrollLeft)) s.scrollLeft = x - s.clientWidth * 0.15;
+  }
+  if ((sharedTransport.linked || activeTab === 'tracks') && Date.now() > say.until) {
+    $('nowTitle').textContent = arr.name; $('nowTitle').removeAttribute('data-empty');
+    $('nowSub').textContent = `${posText(pos)}  ${clockText(pos)}`;
+  }
 }
 function paintTrackMeters() { const n = $('tMaster'); if (n) n.textContent = `Master: ${lufsText(LM.mom)} LUFS momentary, ${lufsText(LM.int)} integrated (target ${mixState.target}), peak ${lufsText(LM.peakMax)} dBFS.`; }
 function syncTransport() {
   if (!TR.play) return;
-  TR.play.innerHTML = icon(eng.playing ? 'pause' : 'play'); TR.play.setAttribute('aria-label', eng.playing ? 'Pause' : 'Play');
-  TR.loopChip.setAttribute('aria-pressed', arr.loop.on);
-  if (activeTab === 'tracks') { $('play').innerHTML = icon(eng.playing ? 'pause' : 'play'); }
+  const action = timelinePlaying() ? 'pause' : 'play';
+  const label = timelinePlaying() ? 'Pause' : 'Play';
+  const disabled = sharedTransport.linked && timelineEnd() <= 0 && !timelinePlaying();
+  TR.play.innerHTML = icon(action); TR.play.setAttribute('aria-label', label);
+  TR.play.disabled = disabled;
+  TR.loopChip.setAttribute('aria-pressed', !!timelineLoop()?.on);
+  if (sharedTransport.linked || activeTab === 'tracks') {
+    $('play').innerHTML = icon(action);
+    $('play').setAttribute('aria-label', label);
+    $('play').disabled = disabled;
+  }
   arrFrame(true);
 }
 function syncUndo() { if (TR.undoB) { TR.undoB.disabled = !hist.undo.length; TR.redoB.disabled = !hist.redo.length; } }
@@ -3074,7 +3234,22 @@ function renderInspector() {
 function attachTimeline() {
   let g = null;
   const timeAt = e => (e.clientX - TR.inner.getBoundingClientRect().left) / zoomPx();
-  TR.ruler.addEventListener('pointerdown', e => { arrSeek(snapT(timeAt(e))); });
+  let scrub = null, last = -1;
+  function scrubAt(event) {
+    const time = snapT(timeAt(event));
+    if (time !== last) { last = time; timelineCommand('seek', time); }
+  }
+  TR.ruler.addEventListener('pointerdown', event => {
+    if (event.button !== 0) return;
+    last = -1; scrubAt(event);
+    if (sharedTransport.linked) {
+      try { TR.ruler.setPointerCapture(event.pointerId); scrub = event.pointerId; }
+      catch { scrub = null; }
+    }
+  });
+  TR.ruler.addEventListener('pointermove', event => { if (scrub === event.pointerId) scrubAt(event); });
+  TR.ruler.addEventListener('pointerup', event => { if (scrub === event.pointerId) scrubAt(event); });
+  TR.ruler.addEventListener('lostpointercapture', () => { scrub = null; });
   TR.lanes.addEventListener('pointerdown', e => {
     const d = e.target.closest('.tclip'), lane = e.target.closest('.tl-lane');
     if (!lane) return;
@@ -3117,7 +3292,7 @@ function attachTimeline() {
     if (g.mode && g.moved) { persist(); renderTimeline(); renderInspector(); }
     else if (tap) {
       if (g.d) { sel.clip = g.d.dataset.id; sel.track = clipOf(sel.clip).track.id; TR.view = 'clip'; }
-      else { sel.track = g.lane.dataset.id; sel.clip = null; arrSeek(snapT(timeAt(e))); }
+      else { sel.track = g.lane.dataset.id; sel.clip = null; timelineCommand('seek', snapT(timeAt(e))); }
       renderTracks();
     }
     g = null;
@@ -3396,7 +3571,7 @@ function masterCard() {
     el('p', { className: 'note', textContent: 'Loudness is measured in this page from the output, K-weighted and gated as in ITU-R BS.1770. Guidance in Wwise material is about −24 LUFS for console and −18 for mobile, true peak no higher than −1 dBTP. Check a final master in a certified meter.' }));
   return card;
 }
-function panic() { player.pause(); arrPause(); stopAllVehicle(); stopAllPads(); stopScenes(); say('Everything stopped.'); }
+function panic() { player.pause(); timelineCommand('pause'); stopAllVehicle(); stopAllPads(); stopScenes(); say('Everything stopped.'); }
 function paintMaster() {
   if (!me.mom) return;
   me.mom.textContent = lufsText(LM.mom); me.short.textContent = lufsText(LM.short); me.int.textContent = lufsText(LM.int);
@@ -3570,7 +3745,7 @@ function startFrame() { if (!frameOn) { frameOn = true; requestAnimationFrame(fr
 function frame() {
   requestAnimationFrame(frame);
   if (!A || document.hidden) return;
-  if (activeTab === 'tracks') arrFrame();
+  if (sharedTransport.linked || activeTab === 'tracks') arrFrame();
   if (!readMeters()) return;
   A.spec.getFloatFrequencyData(scratch.spec);
   drawHeader();
@@ -3780,14 +3955,34 @@ function showTab(id) {
   if (CLASSIC_EMBED) document.querySelector(CLASSIC_DOCK ? '.dock-content' : 'main').scrollTop = 0;
   else window.scrollTo(0, 0);
   if (id === 'takes') requestAnimationFrame(drawWave);
-  if (id === 'tracks') { renderTracks(); } else { $('play').innerHTML = icon(player.paused ? 'play' : 'pause'); showNow(); }
+  if (id === 'tracks') { renderTracks(); } else {
+    if (sharedTransport.linked) syncTransport();
+    else { $('play').innerHTML = icon(player.paused ? 'play' : 'pause'); showNow(); }
+  }
 }
 for (const b of document.querySelectorAll('[data-tab]')) b.onclick = () => showTab(b.dataset.tab);
 $('prev').innerHTML = icon('prev'); $('play').innerHTML = icon('play'); $('next').innerHTML = icon('next');
-// The header transport follows the bench: the timeline on Tracks, the radio everywhere else.
-$('play').onclick = () => activeTab === 'tracks' ? arrToggle() : toggle();
-$('prev').onclick = () => activeTab === 'tracks' ? arrSeek(arr.loop.on ? arr.loop.start : 0) : step(-1, true);
-$('next').onclick = () => activeTab === 'tracks' ? arrSeek(snapT(songEnd())) : step(1, true);
+// A dock with a shared clock always uses the project transport; standalone keeps the bench transport.
+const headerTimeline = () => sharedTransport.linked || activeTab === 'tracks';
+$('play').onclick = () => headerTimeline() ? arrToggle() : toggle();
+$('prev').onclick = () => headerTimeline() ? timelineCommand('seek', timelineHome()) : step(-1, true);
+$('next').onclick = () => headerTimeline()
+  ? timelineCommand('seek', sharedTransport.linked ? timelineEnd() : snapT(songEnd()))
+  : step(1, true);
+document.addEventListener('keydown', event => {
+  if (!sharedTransport.linked || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey ||
+      event.target.closest('button, input, select, textarea, summary, [role=slider], [contenteditable=true]')) return;
+  const step = event.shiftKey ? 1 : 1 / 30;
+  switch (event.key) {
+    case ' ': arrToggle(); break;
+    case 'ArrowLeft': timelineCommand('seek', Math.max(0, arrPos() - step)); break;
+    case 'ArrowRight': timelineCommand('seek', arrPos() + step); break;
+    case 'Home': timelineCommand('seek', timelineHome()); break;
+    case 'End': timelineCommand('seek', timelineEnd()); break;
+    default: return;
+  }
+  event.preventDefault();
+});
 if (!CLASSIC_RACK) buildTracks();
 soloNotice();
 applySpeed(); showMusic(prefs.musicView); showTab(CLASSIC_RACK ? 'takes' : prefs.tab);

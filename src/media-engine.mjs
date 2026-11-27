@@ -625,7 +625,7 @@ function makeImpulse(context, seconds) {
   return buffer;
 }
 
-function makeMixer(context, destination) {
+function makeMixer(context, destination, monitorExclusions) {
   const master = context.createDynamicsCompressor();
   master.threshold.value = -3;
   master.knee.value = 6;
@@ -636,6 +636,7 @@ function makeMixer(context, destination) {
   const tracks = new Map();
   const nodes = [master];
   const voices = [];
+  const monitorGains = new Map();
 
   function retain(node) {
     nodes.push(node);
@@ -755,7 +756,13 @@ function makeMixer(context, destination) {
     const input = volume(clip.gain);
     setAutomation(input.gain, clip.animation?.gain, position, until, when);
     source.connect(fades).connect(input);
-    pan(applyEffect(input, clip), clip.pan).connect(trackOutput(clip.track));
+    const output = pan(applyEffect(input, clip), clip.pan);
+    if (monitorExclusions) {
+      const gate = volume(monitorExclusions.has(clip.id) ? 0 : 1);
+      if (!monitorGains.has(clip.id)) monitorGains.set(clip.id, new Set());
+      monitorGains.get(clip.id).add(gate);
+      output.connect(gate).connect(trackOutput(clip.track));
+    } else output.connect(trackOutput(clip.track));
     return fades;
   }
 
@@ -789,7 +796,14 @@ function makeMixer(context, destination) {
     for (const node of nodes) node.disconnect();
   }
 
-  return { schedule, connectStream, stop };
+  function updateMonitor(exclusions) {
+    monitorExclusions = exclusions;
+    for (const [id, gates] of monitorGains) {
+      for (const gate of gates) gate.gain.setTargetAtTime(exclusions.has(id) ? 0 : 1, context.currentTime, .004);
+    }
+  }
+
+  return { schedule, connectStream, stop, updateMonitor };
 }
 
 const isAudible = (clip) => clip.track.gain > 0 && clip.asset?.hasAudio !== false
@@ -936,6 +950,7 @@ function encodeWave(buffer) {
  */
 export function createMediaEngine({
   video, canvas, onTime = () => {}, onState = () => {}, getProject, getAssets, resolveUrl,
+  getTransportDuration = () => 0,
 }) {
   const picture = createPictureRenderer(canvas, video, notify, (value) => {
     if (frameWaiting === value) return;
@@ -958,8 +973,14 @@ export function createMediaEngine({
   let exporting = false;
   let destroyed = false;
   let mediaWarning = null;
+  let monitorExclusions = new Set();
 
   const read = () => snapshot(getProject(), getAssets(), resolveUrl);
+  const readTransport = () => {
+    const current = read();
+    current.duration = Math.max(current.duration, getTransportDuration());
+    return current;
+  };
   const liveContext = () => {
     const Audio = audioContextClass();
     if (!Audio) throw new Error('Web Audio is unavailable in this browser.');
@@ -968,8 +989,8 @@ export function createMediaEngine({
   };
 
   function notify(error = null) {
-    if (!destroyed) onState({ playing, exporting, buffering: starting || frameWaiting, error, mediaWarning,
-      duration: transport?.project.duration ?? read().duration });
+    if (!destroyed) onState({ playing, running: Boolean(transport?.started), exporting, buffering: starting || frameWaiting, error, mediaWarning,
+      duration: transport?.project.duration ?? readTransport().duration });
   }
 
   function reportWarning(message) {
@@ -978,9 +999,9 @@ export function createMediaEngine({
     notify(message);
   }
 
-  function setTime(time) {
+  function setTime(time, running = false) {
     current = time;
-    if (!destroyed) onTime(time);
+    if (!destroyed) onTime(time, running);
   }
 
   function decode(clip) {
@@ -1025,8 +1046,9 @@ export function createMediaEngine({
   }
 
   function renderVideo() {
-    const next = read();
+    const next = readTransport();
     if (transport) {
+      transport.project.duration = next.duration;
       transport.picture = next.picture;
       transport.streamed = next.sound.filter((clip) => isAudible(clip) && shouldStream(clip));
       transport.buffered = next.sound.filter((clip) => isAudible(clip) && !shouldStream(clip));
@@ -1067,7 +1089,6 @@ export function createMediaEngine({
     const { project, from, clockStart } = active;
     const started = context.currentTime >= clockStart;
     const time = Math.min(project.duration, from + Math.max(0, context.currentTime - clockStart));
-    setTime(time);
     if (started && !active.started) {
       active.started = true;
       try {
@@ -1079,6 +1100,10 @@ export function createMediaEngine({
         return;
       }
       if (transport !== active) return;
+      setTime(time);
+      notify();
+    } else {
+      setTime(time, started);
     }
     if (time >= project.duration) {
       stopPlayback();
@@ -1098,7 +1123,7 @@ export function createMediaEngine({
     stopPlayback();
     mediaWarning = null;
     const generation = pending;
-    const project = read();
+    const project = readTransport();
     const target = clamp(number(time, current), 0, project.duration);
     const from = target >= project.duration ? 0 : target;
     setTime(from);
@@ -1129,7 +1154,8 @@ export function createMediaEngine({
       await Promise.all([resume, preroll]);
       if (generation !== pending || destroyed) return;
       const clockStart = audio.currentTime + 0.045;
-      mixer = makeMixer(audio, audio.destination);
+      mixer = makeMixer(audio, audio.destination, monitorExclusions);
+      project.duration = readTransport().duration;
       transport = { project, picture: read().picture, from, clockStart, onStart, streamed, buffered,
         queued: new Set(), started: false };
       playing = true;
@@ -1154,8 +1180,13 @@ export function createMediaEngine({
     if (destroyed) return;
     if (playing) return play(time);
     pending += 1;
-    setTime(clamp(number(time), 0, read().duration));
+    setTime(clamp(number(time), 0, readTransport().duration));
     renderVideo();
+  }
+
+  function setMonitorExclusions(ids) {
+    monitorExclusions = ids;
+    mixer?.updateMonitor(ids);
   }
 
   async function extractAudio(asset, { in: start = 0, duration } = {}) {
@@ -1376,5 +1407,5 @@ export function createMediaEngine({
     context?.close().catch(() => {});
   }
 
-  return { play, pause, seek, renderVideo, extractAudio, exportWave, exportVideo, destroy };
+  return { play, pause, seek, setMonitorExclusions, renderVideo, extractAudio, exportWave, exportVideo, destroy };
 }

@@ -147,7 +147,7 @@ export function audioToVideo(project,assets,payload) {
   return result;
 }
 
-export function createRadioVideoBridge({frame,getProjectId,onHandoff,onCatalog,onReady,onSaved,onError}) {
+export function createRadioVideoBridge({frame,getProjectId,onHandoff,onCatalog,onReady,onSaved,onTransport,onError}) {
   const origin=window.location.origin;
   const waiters=new Set(), requests=new Map(), seenInstances=new Set();
   let projectId=null, connected=false, closed=false;
@@ -193,6 +193,8 @@ export function createRadioVideoBridge({frame,getProjectId,onHandoff,onCatalog,o
       callback(onCatalog,{...data,assetIds:data.added===true?ids(data.assetIds):[]});
     } else if (data.type==='vtx-classic:saved') {
       callback(onSaved,data);
+    } else if (data.type==='vtx-classic:transport' && ['seek','play','pause','stop','range','audio-ready','loop'].includes(data.action)) {
+      callback(onTransport,data);
     }
   }
   window.addEventListener('message',receive);

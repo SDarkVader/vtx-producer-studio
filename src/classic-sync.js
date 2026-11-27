@@ -512,7 +512,7 @@
     sel.track = selected.track.id;
     sel.clip = selected.clip.id;
     TR.view = 'clip';
-    arrSeek(selected.clip.start);
+    if (!sharedTransport.linked) arrSeek(selected.clip.start);
     remix();
     changed();
     showTab('tracks');
@@ -697,6 +697,10 @@
       if (event.source !== window.parent || event.origin !== location.origin || !event.data || reloading) return;
       const message = event.data;
       if (message.projectId !== CLASSIC_PROJECT) return;
+      if (message.type === 'vtx-classic:transport-state') {
+        applySharedTransport(message);
+        return;
+      }
       if (message.type === 'vtx-classic:pause' || message.type === 'vtx-classic:stop') {
         setClassicWorkspaceVisible(false);
         return;
@@ -711,14 +715,19 @@
         return;
       }
       if (message.type === 'vtx-classic:ping') {
-        void catalogReady.then(() => { if (!reloading) post('vtx-classic:ready', { instanceId }); });
+        void catalogReady.then(announceReady);
         return;
       }
       if (!['vtx-classic:import', 'vtx-classic:sequence', 'vtx-classic:arrangement', 'vtx-classic:mix', 'vtx-classic:save'].includes(message.type) ||
           !['number', 'string'].includes(typeof message.requestId)) return;
       commandQueue = commandQueue.then(() => acceptCommand(message));
     });
-    catalogReady.then(() => { if (!reloading) post('vtx-classic:ready', { instanceId }); });
+    function announceReady() {
+      if (reloading) return;
+      post('vtx-classic:ready', { instanceId });
+      publishTransportRange(true);
+    }
+    void catalogReady.then(announceReady);
   }
 
   function rackPlacement(asset, mode) {
@@ -842,6 +851,8 @@
     markReset: () => { pending = null; writeMeta({ reset: true }); reloading = true; clearTimeout(persist.t); },
     removeTake: name => { removed.add(name); },
     audition: () => { if (CLASSIC_RACK) post('vtx-rack:audition'); },
+    primeTransport: () => { if (CLASSIC_DOCK) audio(); },
+    transport: (action, data) => { if (CLASSIC_DOCK) post('vtx-classic:transport', { action, ...data }); },
     placeSource: placeRackSource,
     placeRendered: placeRackRender,
     sendRendered: sendRenderedToFilm,

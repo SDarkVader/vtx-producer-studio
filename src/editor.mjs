@@ -87,6 +87,9 @@ const videoAudioTasks=new Map();
 const failedVideoAudio=new Map();
 let time=0, source=null, cursor, scale=15, snap=true, loop=false, playback={}, error='', waiting=false;
 let toastTimer, viewTimer, recorder=null, openingMic=false, pitchResult=null, pitchLabel='', recordFrame=0, exportBusy=false;
+let audioTimelineEnd=0, audioLinkedSources=new Set(), audioLinkedClips=new Set(), audioMonitorReady=false;
+let playTicket=0, transportSequence=0, transportPass=0, lastClockSent=0, loopRange=null, loopQueued=false;
+let deferredAudioPosition=null;
 
 function clock(seconds) {
   const n=Math.max(0,Math.round((Number(seconds)||0)*1000));
@@ -139,24 +142,71 @@ const activeClip = () => project.clips.find(clip=>clip.id===selectedClip);
 const activeTrack = () => project.tracks.find(track=>track.id===selectedTrack);
 const activeAsset = () => assets.get(source?.asset.id || activeClip()?.assetId || selectedAsset);
 const workingSequence = () => source?.sequence || {...project,duration:Math.max(sequenceEnd(project),recorder ? recorder.at+3600 : 0)};
+const programEnd = () => Math.max(sequenceEnd(project),audioTimelineEnd);
 const monitorTime = () => source?.at ?? time;
-const monitorEnd = () => source?.sequence.duration ?? sequenceEnd(project);
+const monitorEnd = () => source?.sequence.duration ?? programEnd();
 
 const engine=createMediaEngine({
   video:$('decoder'),canvas:$('canvas'),getProject:workingSequence,getAssets:()=>assets,resolveUrl,
-  onTime(at) {
+  getTransportDuration:()=>source?0:audioTimelineEnd,
+  onTime(at,running) {
     if (source) source.at=at;
     else time=at;
     renderTime();
+    if (!source && running) {
+      publishTransport('clock');
+      if (loop && loopRange && at>=loopRange.end && !recorder && !exportBusy) restartLoop();
+    }
   },
   onState(state) {
-    const ended=playback.playing && !state.playing && monitorTime()>=monitorEnd()-.05;
+    const wasRunning=!!playback.running;
+    const ended=wasRunning && !state.playing && monitorTime()>=monitorEnd()-.005;
     playback=state;
     if (state.error) error=String(state.error.message || state.error);
     renderTransport();
-    if (ended && loop && !recorder && !exportBusy) queueMicrotask(()=>void play(0));
+    if (!source && wasRunning!==!!state.running) {
+      if (!state.running) resetAudioMonitor();
+      publishTransport(state.running?'play':'pause');
+    }
+    if (ended && loop && !recorder && !exportBusy) restartLoop();
   },
 });
+function publishTransport(intent,force=false) {
+  if (radioReadyFor!==project.id) return;
+  const now=performance.now();
+  if (intent==='clock' && !force && now-lastClockSent<90) return;
+  lastClockSent=now;
+  radio.notify('vtx-classic:transport-state',{
+    intent,time,duration:programEnd(),sequence:++transportSequence,pass:transportPass,
+    playing:!source && !!playback.running,
+    starting:!source && (waiting||!!playback.playing) && !playback.running,
+    sampledAt:performance.timeOrigin+now,
+    loop:{enabled:loop,start:loopRange?.start ?? 0,end:loopRange?.end ?? programEnd()},
+  });
+}
+function alignAudioMonitor() {
+  const excluded=audioMonitorReady && playback.running && !source ?
+    project.clips.filter(clip=>audioLinkedSources.has(clip.id)||audioLinkedClips.has(clip.radioClipId)).map(clip=>clip.id) : [];
+  engine.setMonitorExclusions(new Set(excluded));
+}
+function resetAudioMonitor() {
+  audioMonitorReady=false;
+  alignAudioMonitor();
+}
+function restartLoop() {
+  if (loopQueued) return;
+  loopQueued=true;
+  const ticket=playTicket;
+  queueMicrotask(()=>{
+    loopQueued=false;
+    if (ticket===playTicket && loop) void play(source?0:loopRange?.start ?? 0,{restart:true});
+  });
+}
+function primeClassicTransport() {
+  if (source || radioReadyFor!==project.id) return;
+  try { $('audio-frame').contentWindow?.vtxClassicSync?.primeTransport?.(); }
+  catch { /* The audio pane can change projects during a transport gesture. */ }
+}
 function renderTime() {
   if (document.activeElement!==$('time')) $('time').value=clock(monitorTime());
   $('duration').value=clock(monitorEnd());
@@ -179,7 +229,7 @@ function renderTransport() {
 }
 function showProgram() {
   if (!source) return;
-  engine.pause();
+  pauseMonitor();
   source=null; error='';
   $('source-controls').hidden=true;
   $('source-controls').replaceChildren();
@@ -187,35 +237,75 @@ function showProgram() {
   $('monitor-title').textContent='Program';
   engine.seek(time);
   renderMonitor();
+  publishTransport('seek');
 }
 function renderMonitor() {
   const pictured=source?.asset ? ['video','image'].includes(source.asset.kind) :
     project.clips.some(clip=>['video','image'].includes(assets.get(clip.assetId)?.kind)&&project.tracks.some(track=>track.id===clip.trackId&&track.kind==='video'));
   const empty=$('blank-screen');empty.hidden=pictured;
-  empty.textContent=source || project.clips.length?'Audio monitor · use Play to listen':'Place media from the bin to start the timeline.';
+  empty.textContent=source || programEnd()?'Audio monitor · use Play to listen':'Place media from the bin to start the timeline.';
   engine.renderVideo();renderTime();renderTransport();
 }
-function seek(at,which='program') {
+function seek(at,which='program',keepPlaying=true) {
   if (recorder || exportBusy) return;
+  const wasPlaying=which==='program'&&!source&&(waiting||playback.playing);
   if (which==='program') showProgram();
-  error=''; engine.pause();engine.seek(clamp(at,0,monitorEnd()));
+  const target=clamp(at,0,monitorEnd());
+  error='';
+  if (keepPlaying && wasPlaying && target<monitorEnd()) {
+    primeClassicTransport();
+    void play(target,{restart:true});
+  } else {
+    pauseMonitor(false);
+    engine.seek(target);
+    if (!source) publishTransport('seek');
+  }
   renderTime();
   if (!source && version) {
     clearTimeout(viewTimer);
     viewTimer=setTimeout(()=>local.set('position:'+project.id,time),260);
   }
 }
-async function play(at=monitorTime()) {
-  if (waiting || exportBusy || !monitorEnd()) return;
+async function play(at=monitorTime(),{restart=false}={}) {
+  if ((!restart&&waiting) || exportBusy || !monitorEnd()) return;
+  const ticket=++playTicket, program=!source;
+  if (program) {
+    transportPass++;
+    resetAudioMonitor();
+  }
+  const limit=program && loop && loopRange ? loopRange : null;
+  const position=limit && (at<limit.start || at>=limit.end) ? limit.start :
+    at>=monitorEnd()-.005?0:at;
   error='';waiting=true;renderTransport();
-  try { await engine.play(at>=monitorEnd()-.005?0:at); }
+  try {
+    const started=engine.play(position);
+    if (program) publishTransport('seek');
+    await started;
+  }
   catch(reason) {error=reason.message;}
-  finally {waiting=false;renderTransport();}
+  finally {
+    if (ticket===playTicket) {
+      waiting=false;renderTransport();
+      if (program && !playback.playing) publishTransport('pause');
+    }
+  }
+}
+function pauseMonitor(publish=true) {
+  playTicket++;waiting=false;
+  if (!source) {
+    transportPass++;
+    resetAudioMonitor();
+  }
+  engine.pause();
+  if (!source && publish) publishTransport('pause');
 }
 function togglePlay() {
   if (recorder) return;
-  if (waiting || playback.playing || playback.buffering) engine.pause();
-  else void play();
+  if (waiting || playback.playing) pauseMonitor();
+  else {
+    primeClassicTransport();
+    void play();
+  }
 }
 
 function updateProjectList() {
@@ -304,17 +394,20 @@ async function save(force=false) {
   try { return await task; } finally { if(saving===task) saving=null; }
 }
 function activate(next,versionNumber=0) {
-  showProgram();engine.pause();
+  showProgram();pauseMonitor();
   if (project.id!==next.id) {
     radio.deactivate();
     radioReadyFor=null;radioMediaSignature='';
+    audioTimelineEnd=0;audioLinkedSources.clear();audioLinkedClips.clear();
+    loopRange=null;resetAudioMonitor();
     $('audio-link-state').textContent='';
   }
   project=next;version=versionNumber;dirty=false;conflict=null;past=[];future=[];
   selectedTrack=null;selectedClip=null;selectedAsset=null;pitchResult=null;
   $('bin-scope').value='project';$('bin-search').value='';
   const restored=version ? Number(local.get('position:'+project.id)) || 0 : 0;
-  time=clamp(restored,0,sequenceEnd(project));
+  deferredAudioPosition=restored>programEnd()?restored:null;
+  time=clamp(restored,0,programEnd());
   locate(version?project.id:null);
   $('project-name').value=project.name;
   engine.seek(time);
@@ -517,7 +610,7 @@ async function openSource(asset) {
   if (asset.kind==='document') { if(resolveUrl(asset))window.open(resolveUrl(asset),'_blank','noopener');return; }
   const duration=asset.duration || await readDuration(resolveUrl(asset),asset.kind);
   if (!duration) {note('This browser could not preview '+asset.name+'. Import a compatible playback copy.');return;}
-  engine.pause();error='';selectedAsset=asset.id;selectedClip=null;selectedTrack=null;
+  pauseMonitor();error='';selectedAsset=asset.id;selectedClip=null;selectedTrack=null;
   const kind=asset.kind==='audio'?'audio':'video';
   const track=makeTrack(project,kind);
   const take=makeClip({...asset,duration},track.id,0);
@@ -672,7 +765,7 @@ function moveTrack(offset) {
   modify(()=>{project.tracks.splice(index,1);project.tracks.splice(index+offset,0,track);});
 }
 function renderTimeline() {
-  const result=drawTimeline({project,assets,selectedTrack,selectedClip,time,zoom:+$('zoom').value,snap,ui,
+  const result=drawTimeline({project:{...project,duration:programEnd()},assets,selectedTrack,selectedClip,time,zoom:+$('zoom').value,snap,ui,
     onSeek:seek,onSelectTrack:selectTrack,onSelectClip:selectClip,
     onPlace:(id,trackId,at)=>void place(assets.get(id),{trackId,time:at}),
     onDropFiles:()=>note('Import the files into the Media Bin, then place each source on the timeline.'),
@@ -791,7 +884,7 @@ function openTrackControls(id,anchor) {
 function render() {
   if (document.activeElement!==$('project-name')) $('project-name').value=project.name;
   $('project-summary').textContent=project.mediaIds.length+(project.mediaIds.length===1?' source':' sources')+' · '+clock(sequenceEnd(project));
-  renderBin();renderTimeline();renderInspector();renderVideoMixer();renderMonitor();renderAudioSources();sendAudioMedia();
+  renderBin();renderTimeline();renderInspector();renderVideoMixer();renderMonitor();renderAudioSources();sendAudioMedia();alignAudioMonitor();
 }
 
 function wireSplit(divider,panel,{min,max,apply,persist}) {
@@ -1246,15 +1339,68 @@ async function receiveAudio(data,returned) {
   else if (data.mode==='arrangement') note(result.added || result.updated?'Audio tracks are on the Video timeline. Select the picture clip to switch its audio.':'Audio tracks are already on the Video timeline.');
   else note('Audio is ready in the Video Media Bin.');
 }
+function setProgramLoop(enabled,range=null) {
+  loop=enabled;loopRange=enabled?range:null;
+  $('loop').setAttribute('aria-pressed',loop);
+  publishTransport('clock',true);
+}
+function receiveAudioTransport(data) {
+  if (data.projectId!==project.id) return;
+  if (data.action==='range') {
+    const ids=value=>new Set(Array.isArray(value)?value.slice(0,20000).filter(id=>typeof id==='string'&&id.length<=100):[]);
+    const prior=programEnd();
+    audioTimelineEnd=Number.isFinite(data.duration)?clamp(data.duration,0,86400):0;
+    audioLinkedSources=ids(data.sourceClipIds);
+    audioLinkedClips=ids(data.radioClipIds);
+    alignAudioMonitor();
+    const restored=deferredAudioPosition;
+    deferredAudioPosition=null;
+    if (!source && !playback.playing && !waiting && (restored!==null || time>programEnd())) {
+      engine.seek(clamp(restored??time,0,programEnd()));
+    }
+    if (programEnd()!==prior) {renderTimeline();renderMonitor();}
+    publishTransport('clock',true);
+    return;
+  }
+  if (data.action==='audio-ready') {
+    if (data.pass!=null && data.pass!==transportPass) return;
+    audioMonitorReady=data.playing===true;
+    alignAudioMonitor();
+    return;
+  }
+  if (recorder || openingMic || exportBusy || loading) {publishTransport('clock',true);return;}
+  deferredAudioPosition=null;
+  if (data.action==='seek' && Number.isFinite(data.time)) {
+    seek(data.time);
+  } else if (data.action==='play') {
+    showProgram();
+    if (!waiting && !playback.playing) {
+      primeClassicTransport();
+      void play(time);
+    } else publishTransport('clock',true);
+  } else if (data.action==='pause') {
+    showProgram();
+    pauseMonitor();
+  } else if (data.action==='stop') {
+    seek(0,'program',false);
+  } else if (data.action==='loop') {
+    const request=data.loop || data;
+    const start=Number.isFinite(request.start)?clamp(request.start,0,programEnd()):0;
+    const end=Number.isFinite(request.end)?clamp(request.end,0,programEnd()):programEnd();
+    setProgramLoop(request.enabled===true,end-start>.05?{start,end}:null);
+  }
+}
 const radio=createRadioVideoBridge({frame:$('audio-frame'),getProjectId:()=>project.id,
   onReady({projectId}) {
     if (project.id!==projectId) return;
     radioReadyFor=projectId;radioMediaSignature='';sendAudioMedia();
     radio.notify('vtx-classic:resume');
+    publishTransport(playback.running&&!source?'play':'seek');
     void syncProjectVideoAudio();
   },
   onCatalog:data=>receiveAudio(data,false),onHandoff:data=>receiveAudio(data,true),
   onSaved({projectId}) {if (projectId===project.id && !version) void save(true);},
+  onTransport:receiveAudioTransport,
   onError:error=>note(error.message),
 });
 setupWorkspace();
@@ -1299,8 +1445,8 @@ click('first',()=>seek(0,source?'source':'program'));
 click('last',()=>seek(monitorEnd(),source?'source':'program'));
 click('previous',()=>seek(monitorTime()-frame,source?'source':'program'));
 click('next',()=>seek(monitorTime()+frame,source?'source':'program'));
-click('stop',()=>{if(!recorder)seek(0,source?'source':'program');});
-click('loop',()=>{loop=!loop;$('loop').setAttribute('aria-pressed',loop);});
+click('stop',()=>{if(!recorder)seek(0,source?'source':'program',false);});
+click('loop',()=>setProgramLoop(!loop));
 click('play',togglePlay);
 click('record',()=>void toggleRecord());
 click('video-track',()=>addTrack('video'));
