@@ -3,77 +3,57 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#111416">
+  <meta name="theme-color" content="#151719">
   <title>VTX Producer Studio</title>
-  <link rel="stylesheet" href="/studio.css">
+  <link rel="stylesheet" href="/production.css">
 </head>
 <body>
-  <header class="topbar">
-    <a class="brand" href="/" aria-label="VTX Producer Studio"><span class="brand-mark">V<span>✦</span></span><span>VTX <strong>PRODUCER</strong></span></a>
-    <div class="top-actions"><span id="cloud" data-state="working" role="status">Connecting…</span><button id="fullscreen" title="Full screen" aria-label="Full screen">⛶</button><button id="save" title="Ctrl+S">Save</button><button id="export" class="primary">Export</button></div>
+  <header class="top">
+    <a href="/" class="brand" aria-label="VTX Producer home"><span class="mark">V</span>VTX PRODUCER</a>
+    <div class="file-controls">
+      <label class="sr-only" for="projects">Open project</label><select id="projects" aria-label="Open project"><option value="">Open project…</option></select>
+      <button id="new-project" type="button">New project</button>
+    </div>
+    <div class="top-actions"><span id="save-status" role="status">Opening studio…</span><button id="save" type="button">Save</button><button id="export" class="primary" type="button">Export</button></div>
   </header>
   <main>
-    <section class="projectbar" aria-label="Project controls">
-      <div class="project-title"><label for="project-name">ACTIVE PROJECT</label><input id="project-name" type="text" maxlength="100" aria-label="Project name"></div>
-      <select id="projects" aria-label="Open project"></select>
-      <details id="project-menu" class="project-menu"><summary>Project ▾</summary><div class="project-actions">
-        <button id="new-project">New project</button><button id="duplicate">Duplicate project</button>
-        <button id="reuse-tracks">Reuse tracks from project</button><button id="project-notes">Notes &amp; cues</button>
-        <button id="library-import">Import to library only</button><button id="legacy-open">Open saved Classic session</button>
-      </div></details>
-      <button id="import" class="primary">Import media</button>
+    <section class="project-bar" aria-label="Active project">
+      <input id="project-name" maxlength="100" aria-label="Project name" placeholder="Untitled project">
+      <span id="project-summary" class="muted"></span>
+      <details class="project-menu" id="project-menu"><summary>Project options</summary>
+        <div class="menu"><button id="duplicate" type="button">Duplicate project</button><button id="reuse" type="button">Copy tracks from project</button><button id="import-project" type="button">Open project file</button><button id="legacy" type="button">Recover Classic tracks</button><button id="notes" type="button">Project notes and cues</button></div>
+      </details>
+      <input type="file" id="project-file" accept=".json,application/json" hidden>
     </section>
-    <section class="workbench" aria-label="Editing workspace">
-      <aside class="bin panel" aria-label="Media library">
-        <div class="panel-head"><h2>Media</h2><input type="file" id="files" accept="audio/*,video/*,image/*,.wav,.mp3,.aiff,.m4a,.mp4,.mov,.mkv,.webm,.avi,.mxf,.pdf,.md" multiple hidden></div>
-        <div class="bin-tools"><input id="search" type="search" placeholder="Search media…" aria-label="Search media"><select id="asset-filter" aria-label="Filter media"><option value="project" selected>In this project</option><option value="all">All shared media</option><option value="video">Video</option><option value="audio">Audio</option><option value="image">Images</option><option value="document">Documents</option><option value="studio">My uploads</option><option value="bearing">Bearing pack</option><option value="vaderland">Vaderland songs</option></select></div>
-        <div class="assets" id="assets"></div>
-        <div class="bin-foot"><span id="library-state" role="status"></span><span id="media-count"></span></div>
+    <section class="workstation" aria-label="Production workspace">
+      <aside class="media panel" aria-label="Media bin">
+        <div class="panel-head"><h2>Media Bin</h2><button id="import" type="button" class="primary">Import files</button><input type="file" id="media-file" multiple accept="audio/*,video/*,image/*,.mp4,.mov,.mxf,.mkv,.avi,.wav,.aiff,.flac,.md,.pdf" hidden></div>
+        <div class="bin-filters"><select id="bin-scope" aria-label="Media collection"><option value="project">This project</option><option value="shared">Shared library</option></select><input id="bin-search" aria-label="Search media" type="search" placeholder="Search files"></div>
+        <div id="bin-items" class="bin-items"></div>
+        <div class="bin-status" id="bin-status" role="status"></div>
       </aside>
       <section class="viewer panel" aria-label="Program monitor">
-        <div class="panel-head"><h2 id="monitor-label">Program monitor</h2><button id="preview-close" class="small" hidden>Program monitor</button><button id="monitor-focus" class="small" aria-pressed="false">Focus</button><span id="monitor-format">16:9</span><button id="monitor-fullscreen" class="small" title="Full screen monitor" aria-label="Full screen monitor">⛶</button></div>
-        <div class="film-frame">
-          <canvas id="canvas" width="1280" height="720" aria-label="Edited video preview"></canvas>
-          <video id="decoder" muted playsinline tabindex="-1" aria-hidden="true"></video>
-          <div id="monitor-empty" class="monitor-empty" hidden><span class="frame-icon">▱</span><strong>Program monitor</strong><span>Add a picture clip to the timeline.</span></div>
-          <div id="playback-status" class="playback-status" role="status" hidden></div>
+        <div class="panel-head monitor-head"><h2 id="monitor-title">Program</h2><button id="program" type="button" hidden>Back to program</button><button id="focus" type="button" aria-pressed="false" title="Expand the monitor">Focus</button><button id="fullscreen" type="button" title="Full screen monitor" aria-label="Full screen monitor">⛶</button></div>
+        <div class="screen"><canvas id="canvas" width="1280" height="720" aria-label="Video picture"></canvas><video id="decoder" muted playsinline aria-hidden="true" tabindex="-1"></video><div id="blank-screen" class="blank-screen"></div><output id="playback-status" class="playback-status" hidden></output></div>
+        <div class="transport" aria-label="Transport">
+          <label class="sr-only" for="time">Playhead position</label><input id="time" type="text" inputmode="decimal" value="00:00.000" spellcheck="false">
+          <div class="transport-buttons"><button id="first" type="button" title="Go to start" aria-label="Go to start">|◀</button><button id="previous" type="button" title="Previous frame" aria-label="Previous frame">‹</button><button id="play" class="primary" type="button" aria-label="Play">▶</button><button id="stop" type="button" title="Stop" aria-label="Stop">■</button><button id="next" type="button" title="Next frame" aria-label="Next frame">›</button><button id="last" type="button" title="Go to end" aria-label="Go to end">▶|</button><button id="loop" type="button" aria-pressed="false">Loop</button><button id="record" class="record" type="button" aria-pressed="false">● Record</button></div>
+          <output id="duration">00:00.000</output>
         </div>
-        <div id="source" hidden></div>
-        <div class="transport">
-          <output id="timecode">00:00.000</output>
-          <div><button id="head" title="Go to start · Home" aria-label="Go to start">|◀</button><button id="back" title="Previous frame" aria-label="Previous frame">‹</button><button id="play" class="primary" title="Play or pause · Space" aria-label="Play">▶</button><button id="stop" title="Stop" aria-label="Stop">■</button><button id="forward" title="Next frame" aria-label="Next frame">›</button><button id="tail" title="Go to end · End" aria-label="Go to end">▶|</button><button id="loop" aria-pressed="false" title="Loop playback" aria-label="Loop playback">↻</button></div>
-          <span id="sequence-duration">00:15.000</span>
-        </div>
+        <div id="source-controls" class="source-controls" hidden></div>
       </section>
-      <aside class="toolpanel panel" aria-label="Project tools">
-        <nav class="tool-tabs" aria-label="Project tools">
-          <button type="button" data-workspace="edit" aria-current="page">Inspector</button><button type="button" data-workspace="mix">Mixer</button><button type="button" data-workspace="classic">Sound design</button>
-        </nav>
-        <section class="inspector" id="inspector-panel" aria-label="Clip inspector">
-          <div class="panel-head"><h2>Inspector</h2><span id="selection-type"></span></div>
-          <div id="inspector"></div>
-        </section>
-        <section id="mixer" class="mixer" aria-label="Recording and mixer" hidden></section>
-        <section id="classic-panel" class="classic-panel" aria-label="Sound design" hidden>
-          <div class="classic-toolbar"><strong id="classic-context">Sound design</strong><span id="rack-status" role="status">Loading tools…</span></div>
-          <iframe id="classic-frame" title="Sound design tools" allow="autoplay; microphone; fullscreen"></iframe>
-        </section>
-      </aside>
+      <aside class="inspector panel" aria-label="Inspector"><div class="panel-head"><h2>Inspector</h2><span id="selection-label" class="muted"></span></div><div id="inspector-body"></div></aside>
     </section>
     <section class="timeline panel" aria-label="Timeline">
-      <div class="panel-head timeline-bar">
-        <h2>Timeline</h2>
-        <div class="edit-tools"><button id="undo" title="Undo · Ctrl+Z">↶</button><button id="redo" title="Redo · Ctrl+Shift+Z">↷</button><button id="video-track">+ Video track</button><button id="audio-track">+ Audio track</button><button id="split" title="Split at playhead · S">Split</button><button id="keyframe" title="Add a keyframe at the playhead" aria-label="Add keyframe">◆</button><button id="marker" title="Add cue · M">+ Cue</button></div>
-        <label class="zoom">Zoom <input id="zoom" type="range" min="1" max="5" step=".1" value="1" aria-label="Timeline zoom"></label>
-        <button id="snap" aria-pressed="true" title="Snap to adjacent clips and cues">Snap</button>
-      </div>
-      <div id="timeline-scroll" class="timeline-scroll"><div id="timeline-grid"></div></div>
-      <div class="timeline-foot"><span id="timeline-hint">Drop files on a track. Drag clips to move them or drag their edges to trim.</span><span id="timeline-count"></span></div>
+      <div class="panel-head timeline-tools"><h2>Timeline</h2><button id="video-track" type="button">+ Video track</button><button id="audio-track" type="button">+ Audio track</button><button id="split" type="button" title="S">Split</button><button id="cue" type="button" title="M">+ Cue</button><button id="undo" type="button" aria-label="Undo">↶</button><button id="redo" type="button" aria-label="Redo">↷</button><label class="zoom">Zoom <input id="zoom" type="range" min="1" max="12" step=".1" value="1" aria-label="Timeline zoom"></label><button id="snap" type="button" aria-pressed="true">Snap</button></div>
+      <div id="timeline-scroll"><div id="timeline-grid"></div></div>
+      <div id="timeline-status" class="timeline-status"></div>
     </section>
+    <label class="panel-picker"><span>Workspace panel</span><select id="panel-pick" aria-label="Workspace panel"><option value="media">Media Bin</option><option value="mixer">Mixer</option><option value="inspector">Inspector</option></select></label>
+    <section class="mixer panel" aria-label="Sequence mixer"><div class="panel-head"><h2>Mixer</h2><button id="create-sound" type="button">Design sound</button></div><div id="channels"></div></section>
   </main>
-  <dialog id="utility" class="utility"><form method="dialog"><button class="close" value="cancel" aria-label="Close">×</button></form><section id="step-panel" class="step-panel"></section></dialog>
-  <dialog id="dialog"><form method="dialog"><button class="close" value="cancel" aria-label="Close">×</button></form><div id="dialog-content"></div></dialog>
+  <dialog id="dialog"><form method="dialog"><button class="close" value="cancel" aria-label="Close dialog">×</button></form><div id="dialog-body"></div></dialog>
   <div id="toast" class="toast" role="status" hidden></div>
-  <script type="module" src="/studio.mjs"></script>
+  <script src="/editor.mjs" type="module"></script>
 </body>
 </html>
