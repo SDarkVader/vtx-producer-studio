@@ -1,4 +1,5 @@
 import { createReadStream } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -20,6 +21,7 @@ const { default: studio } = await import("../dist/server/index.js");
 const bearingRoot = process.env.VTX_BEARING_PACK_DIR ||
   join(tmpdir(), "vtx-bearing-drive", "unpacked", "Bearing_Production_Pack");
 const storage = new Map();
+const multipartUploads = new Map();
 
 for (const asset of bearingAssets) {
   const file = join(bearingRoot, bearingPackPaths[asset.id]);
@@ -40,6 +42,20 @@ for (const asset of bearingAssets) {
       duration: String(asset.duration ?? 0),
     },
   });
+}
+
+function store(key, bytes, { httpMetadata, customMetadata }) {
+  const object = {
+    key,
+    bytes,
+    size: bytes.byteLength,
+    uploaded: new Date(),
+    httpEtag: `"${randomUUID()}"`,
+    httpMetadata,
+    customMetadata,
+  };
+  storage.set(key, object);
+  return object;
 }
 
 const bucket = {
@@ -69,21 +85,51 @@ const bucket = {
     return { ...object, body };
   },
 
-  async put(key, source, { onlyIf, httpMetadata, customMetadata }) {
+  async put(key, source, options = {}) {
     const bytes = new Uint8Array(await new Response(source).arrayBuffer());
-    if (onlyIf?.etagDoesNotMatch === "*" && storage.has(key)) return null;
-    const uploaded = new Date();
-    const object = {
-      key,
-      bytes,
-      size: bytes.byteLength,
-      uploaded,
-      httpEtag: `"${bytes.byteLength}-${uploaded.valueOf()}"`,
-      httpMetadata,
-      customMetadata,
+    if (options.onlyIf?.etagDoesNotMatch === "*" && storage.has(key)) return null;
+    return store(key, bytes, options);
+  },
+
+  async delete(key) {
+    storage.delete(key);
+  },
+
+  async createMultipartUpload(key, options) {
+    const uploadId = randomUUID();
+    multipartUploads.set(uploadId, { key, options, parts: new Map() });
+    return this.resumeMultipartUpload(key, uploadId);
+  },
+
+  resumeMultipartUpload(key, uploadId) {
+    const getUpload = () => {
+      const upload = multipartUploads.get(uploadId);
+      if (upload?.key !== key) throw new Error("Upload is no longer available.");
+      return upload;
     };
-    storage.set(key, object);
-    return object;
+    return {
+      uploadId,
+      async uploadPart(partNumber, source) {
+        const bytes = new Uint8Array(await new Response(source).arrayBuffer());
+        const etag = randomUUID();
+        getUpload().parts.set(partNumber, { bytes, etag });
+        return { partNumber, etag };
+      },
+      async complete(parts) {
+        const upload = getUpload();
+        const bytes = Buffer.concat(parts.map(({ partNumber, etag }) => {
+          const part = upload.parts.get(partNumber);
+          if (part?.etag !== etag) throw new Error("Upload part is missing or was replaced.");
+          return part.bytes;
+        }));
+        multipartUploads.delete(uploadId);
+        return store(key, bytes, upload.options);
+      },
+      async abort() {
+        getUpload();
+        multipartUploads.delete(uploadId);
+      },
+    };
   },
 };
 

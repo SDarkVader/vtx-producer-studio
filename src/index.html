@@ -10,22 +10,25 @@
 <body>
   <header class="topbar">
     <a class="brand" href="/" aria-label="VTX Producer Studio"><span class="brand-mark">V<span>✦</span></span><span>VTX <strong>PRODUCER</strong></span></a>
-    <nav aria-label="Workspaces"><a href="/" aria-current="page">Film &amp; Foley</a><a href="/classic">Music &amp; Classic Producer ↗</a></nav>
-    <div class="top-actions"><span id="cloud" data-state="working" role="status">Connecting…</span><button id="fullscreen" title="Full screen" aria-label="Full screen">⛶</button><button id="save" title="Ctrl+S">Save</button><button id="export" class="primary">Export <span aria-hidden="true">↗</span></button></div>
+    <nav class="workspace-tabs" aria-label="Production workspaces">
+      <button type="button" data-workspace="media">Media</button><button type="button" data-workspace="edit" aria-current="page">Edit</button><button type="button" data-workspace="mix">Record &amp; Mix</button><button type="button" data-workspace="classic">Audio Workbench</button><button type="button" data-workspace="cues">Cues</button><button type="button" data-workspace="deliver">Deliver</button>
+    </nav>
+    <div class="top-actions"><span id="cloud" data-state="working" role="status">Connecting…</span><button id="dock" aria-pressed="false" title="See Edit and Audio Workbench side by side">Dock audio</button><button id="fullscreen" title="Full screen" aria-label="Full screen">⛶</button><button id="save" title="Ctrl+S">Save</button><button id="export" class="primary">Export <span aria-hidden="true">↗</span></button></div>
   </header>
   <main>
     <section class="projectbar" aria-label="Project controls">
       <div class="project-title"><label for="project-name">ACTIVE PROJECT</label><input id="project-name" type="text" maxlength="100" aria-label="Project name"></div>
       <select id="projects" aria-label="Open project"></select>
       <button id="new-project">New project</button><button id="duplicate" title="Save a copy">Duplicate</button>
-        <label class="step-select">Workspace <select id="step" aria-label="Production step"><option value="edit">Edit timeline</option><option value="media">Organize media</option><option value="cues">Cue sheet &amp; notes</option><option value="deliver">Deliver &amp; Descript</option></select></label>
+      <button id="reuse-tracks" title="Reuse tracks and media from a saved project">Reuse tracks</button>
+      <label class="step-select">Workspace <select id="step" aria-label="Production step"><option value="media">Media library</option><option value="edit" selected>Edit timeline</option><option value="mix">Record &amp; Mix</option><option value="classic">Audio Workbench</option><option value="cues">Cue sheet &amp; notes</option><option value="deliver">Deliver &amp; Descript</option></select></label>
     </section>
     <section class="workbench" aria-label="Editing workspace">
       <aside class="bin panel" aria-label="Media library">
-        <div class="panel-head"><h2>Media library</h2><button id="import" class="small primary">+ Import</button><input type="file" id="files" accept="audio/*,video/*,image/*,.wav,.mp3,.aiff,.m4a,.mp4,.mov,.mkv,.webm,.pdf,.md" multiple hidden></div>
-        <div class="bin-tools"><input id="search" type="search" placeholder="Search media…" aria-label="Search media"><select id="asset-filter" aria-label="Filter media"><option value="all">All files</option><option value="video">Video</option><option value="audio">Audio</option><option value="image">Images</option><option value="document">Documents</option><option value="studio">My uploads</option><option value="bearing">Bearing pack</option><option value="vaderland">Vaderland songs</option></select></div>
+        <div class="panel-head"><h2>Media library</h2><button id="import" class="small">Import to library</button><input type="file" id="files" accept="audio/*,video/*,image/*,.wav,.mp3,.aiff,.m4a,.mp4,.mov,.mkv,.webm,.avi,.mxf,.pdf,.md" multiple hidden></div>
+        <div class="bin-tools"><input id="search" type="search" placeholder="Search media…" aria-label="Search media"><select id="asset-filter" aria-label="Filter media"><option value="project" selected>In this project</option><option value="all">All shared media</option><option value="video">Video</option><option value="audio">Audio</option><option value="image">Images</option><option value="document">Documents</option><option value="studio">My uploads</option><option value="bearing">Bearing pack</option><option value="vaderland">Vaderland songs</option></select></div>
         <div class="assets" id="assets"></div>
-        <div class="bin-foot"><a id="drive-link" target="_blank" rel="noopener">Bearing on Drive ↗</a><span id="media-count"></span></div>
+        <div class="bin-foot"><span id="library-state" role="status"></span><span id="media-count"></span></div>
       </aside>
       <section class="viewer panel" aria-label="Program monitor">
         <div class="panel-head"><h2 id="monitor-label">Program monitor</h2><button id="preview-close" class="small" hidden>Back to timeline</button><button id="monitor-focus" class="small" aria-pressed="false">Focus</button><span id="monitor-format">16:9</span><button id="monitor-fullscreen" class="small" title="Full screen monitor" aria-label="Full screen monitor">⛶</button></div>
@@ -46,16 +49,28 @@
         <div class="panel-head"><h2>Inspector</h2><span id="selection-type"></span></div>
         <div id="inspector"></div>
       </aside>
+      <section id="mixer" class="panel mixer" aria-label="Recording and mixer" hidden></section>
     </section>
     <section class="timeline panel" aria-label="Timeline">
       <div class="panel-head timeline-bar">
         <h2>Timeline</h2>
-        <div class="edit-tools"><button id="undo" title="Undo · Ctrl+Z">↶</button><button id="redo" title="Redo · Ctrl+Shift+Z">↷</button><button id="split" title="Split at playhead · S">Split</button><button id="keyframe" title="Add a keyframe at the playhead">◆ Keyframe</button><button id="marker" title="Add cue · M">+ Cue</button><button id="tracks">+ Track</button><button id="record" class="record">● Record Foley</button></div>
+        <div class="edit-tools"><button id="undo" title="Undo · Ctrl+Z">↶</button><button id="redo" title="Redo · Ctrl+Shift+Z">↷</button><button id="timeline-import" class="primary">+ Add media</button><button id="video-track">+ Video track</button><button id="audio-track">+ Audio track</button><button id="split" title="Split at playhead · S">Split</button><button id="keyframe" title="Add a keyframe at the playhead">◆</button><button id="marker" title="Add cue · M">+ Cue</button></div>
         <label class="zoom">Zoom <input id="zoom" type="range" min="1" max="5" step=".1" value="1" aria-label="Timeline zoom"></label>
         <button id="snap" aria-pressed="true" title="Snap to adjacent clips and cues">Snap</button>
       </div>
       <div id="timeline-scroll" class="timeline-scroll"><div id="timeline-grid"></div></div>
-      <div class="timeline-foot"><span id="timeline-hint">Drag a clip to move it. Drag either edge to trim.</span><span>Space · Play &nbsp; S · Split &nbsp; M · Cue</span></div>
+      <div class="timeline-foot"><span id="timeline-hint">Drop files on a track. Drag clips to move them or drag their edges to trim.</span><span id="timeline-count"></span></div>
+    </section>
+    <section id="classic-panel" class="panel classic-panel" aria-label="Audio Workbench" hidden>
+      <div class="classic-toolbar">
+        <span><strong>Audio Workbench</strong><small id="classic-context"></small></span>
+        <button id="classic-import">Send sequence audio to Workbench</button>
+        <button id="classic-guide">Send sequence mix to Workbench</button>
+        <button id="classic-return">Bring Workbench tracks into sequence</button>
+        <button id="classic-mix">Bring Workbench mix into sequence</button>
+        <a id="classic-standalone" href="/classic" title="Open the original stand-alone audio session">Original session ↗</a>
+      </div>
+      <iframe id="classic-frame" title="Project Audio Workbench" allow="autoplay; microphone; fullscreen"></iframe>
     </section>
     <section id="step-panel" class="panel step-panel" hidden></section>
   </main>

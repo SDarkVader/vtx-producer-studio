@@ -204,6 +204,41 @@ canvas.wave{height:150px;touch-action:pan-y}
 .solo-bar{display:flex;align-items:center;gap:10px;justify-content:center;flex-wrap:wrap;padding:6px 16px;background:#5b4a2c;color:var(--amber);font-size:13px;border-top:1px solid var(--line)}
 .solo-bar .chip{min-height:32px;padding:0 12px}
 #cloudToolbar a{text-decoration:none}
+#classicBridge .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding-block:8px;border-bottom:1px solid var(--line)}
+#classicBridge button{min-height:35px;padding-inline:11px}
+body[data-embedded]{
+  --bg:#141618;--panel:#1c1e21;--panel-2:#282b2f;--line:#363a3d;--ink:#efefeb;--ink-2:#abb0b3;
+  --amber:#d2eb8d;--cyan:#d2eb8d;--lcd:#111315;--disc:#2a2e32;
+  display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto auto minmax(0,1fr);
+  grid-template-areas:'benches benches' 'transport transport' 'library handoff' 'bench bench';
+  height:100vh;height:100dvh;min-height:0;padding:0;overflow:hidden;
+}
+body[data-embedded] :is(#cloudCinemaLink,#classicMigration,#classicSendTracks,#classicSendMix,#nowTitle[data-empty]){display:none}
+body[data-embedded] .tabs{grid-area:benches;position:static;padding-block:0;background:var(--panel);border-top:0;border-bottom:1px solid var(--line)}
+body[data-embedded] .tabs .wrap{max-width:1120px}
+body[data-embedded] .tabs button{min-height:41px;border-bottom:2px solid transparent;font-size:12px;letter-spacing:0;display:flex;align-items:center;justify-content:center;gap:5px}
+body[data-embedded] .tabs button[aria-selected=true]{border-bottom-color:var(--amber);color:var(--amber);background:#d2eb8d0b}
+body[data-embedded] .tabs button svg{width:17px;height:17px;filter:none}
+body[data-embedded] .top{grid-area:transport;position:static;background:#181a1c}
+body[data-embedded] .top .wrap{max-width:1120px;padding-block:5px;gap:7px}
+body[data-embedded] .top .ib{width:36px;height:36px;border-radius:5px}
+body[data-embedded] .top .src{min-height:33px;border-radius:5px}
+body[data-embedded] #cloudToolbar{grid-area:library;align-self:start;min-width:0;padding-right:0}
+body[data-embedded] #cloudToolbar details{margin:6px 0!important;padding:3px 8px;max-width:none}
+body[data-embedded] #cloudToolbar summary{padding:0;gap:6px;font-size:10px;letter-spacing:.055em}
+body[data-embedded] #classicBridge{grid-area:handoff;align-self:start;padding-left:6px}
+body[data-embedded] #classicBridge .wrap{padding-block:6px;border:0}
+body[data-embedded] #classicBridge button{min-height:32px;font-size:11px}
+body[data-embedded] main{grid-area:bench;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-color:#555b60 transparent}
+body[data-embedded] main .wrap{padding-block:7px 15px;gap:8px}
+body[data-embedded] .card{border-radius:3px}
+body[data-embedded] :is(.btn,.chip,label.pick){border-radius:3px}
+body[data-embedded] :is(.chip,.seg button)[aria-pressed=true],body[data-embedded] .menu-item:hover{color:var(--amber);background:#37412e;border-color:#728357}
+@media(max-width:520px){
+  body[data-embedded] .tabs button{display:grid;gap:1px;font-size:10px;min-height:42px}
+  body[data-embedded] #meter{display:none}
+  body[data-embedded] .gut{padding-left:max(7px,env(safe-area-inset-left,0px));padding-right:max(7px,env(safe-area-inset-right,0px))}
+}
 @media(min-width:1050px){#tracksWrap{max-width:1120px}}
 </style>
 <header class="top gut">
@@ -224,12 +259,20 @@ canvas.wave{height:150px;touch-action:pan-y}
   <div class="solo-bar" id="soloBar" hidden></div>
 </header>
 
+<div class="gut" id="classicBridge" hidden>
+  <div class="wrap" aria-label="Send to Film and Foley" role="group">
+    <button class="btn go" id="classicSendTracks" type="button">Send tracks to film</button>
+    <button class="btn" id="classicSendMix" type="button">Send WAV mix</button>
+    <button class="btn" id="classicSendAudio" type="button">Send selected audio</button>
+  </div>
+</div>
+
 <div class="gut" id="cloudToolbar" hidden>
   <details class="wrap card" style="margin-top:12px">
     <summary style="min-height:24px;justify-content:space-between;gap:10px"><span>Studio library</span><span id="cloudSummary">Checking sync</span></summary>
     <p class="note" id="cloudStatus" role="status" aria-live="polite">Checking your private studio library.</p>
     <div class="bar" style="margin-top:8px">
-      <a class="btn go" href="/">Cinema Studio</a>
+      <a class="btn go" id="cloudCinemaLink" href="/">Film &amp; Foley</a>
       <button class="btn" id="cloudRefresh" type="button">Sync now</button>
       <label class="pick">Import classic project<input type="file" id="cloudImport" accept=".json,application/json"></label>
       <button class="btn" id="cloudDownload" type="button">Save project file</button>
@@ -243,7 +286,7 @@ canvas.wave{height:150px;touch-action:pan-y}
       <button class="btn" type="button" id="cloudSharedSong">Add to Music</button>
       <button class="btn" type="button" id="cloudSharedTake">Add to Takes</button>
     </div>
-    <p class="note">To move from the standalone app, save its Project JSON from Mix → Project. Import it here, then add your media folders once using the Music or Takes bench.</p>
+    <p class="note" id="classicMigration">To move from the standalone app, save its Project JSON from Mix → Project. Import it here, then add your media folders once using the Music or Takes bench.</p>
   </details>
 </div>
 
@@ -383,6 +426,7 @@ const debounce = (fn, ms) => { let t = 0; return (...a) => { clearTimeout(t); t 
 const AC = window.AudioContext || window.webkitAudioContext;
 const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
 const AUDIO = /\.(mp3|mpeg|m4a|aac|ogg|opus|wav|flac|aif|aiff)$/i;
+const isAudioFile = file => /^audio\//i.test(file.type || '') || AUDIO.test(file.name);
 const dbToLin = db => db <= -79.9 ? 0 : 10 ** (db / 20);
 const linToDb = x => x <= 1e-9 ? -Infinity : 20 * Math.log10(x);
 const pct = v => Math.round(v * 100) + '%';
@@ -413,7 +457,18 @@ const ICON = {
 const icon = (name, size = 24) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="currentColor" aria-hidden="true">${ICON[name]}</svg>`;
 
 // ---------- remembered settings: one project in this browser ----------
-const KEY = 'vtx-sound-studio-2';
+const classicQuery = new URLSearchParams(location.search);
+const CLASSIC_EMBED = location.protocol !== 'file:' && window.parent !== window && classicQuery.get('embedded') === '1';
+const requestedClassicProject = CLASSIC_EMBED ? classicQuery.get('project') : null;
+const CLASSIC_PROJECT = /^[a-zA-Z0-9_-]{1,90}$/.test(requestedClassicProject || '') ? requestedClassicProject : null;
+const CLASSIC_BAD_PROJECT = requestedClassicProject !== null && !CLASSIC_PROJECT;
+const CLASSIC_LOCAL_SUFFIX = CLASSIC_PROJECT ? ':project:' + CLASSIC_PROJECT : CLASSIC_BAD_PROJECT ? ':invalid-project' : '';
+if (CLASSIC_EMBED) {
+  document.body.dataset.embedded = 'true';
+  document.querySelector('.top').before(document.querySelector('.tabs'));
+  $('cloudToolbar').after($('classicBridge'));
+}
+const KEY = 'vtx-sound-studio-2' + CLASSIC_LOCAL_SUFFIX;
 let saved = {};
 try { saved = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch {}
 const prefs = merge({ haptics: true, clicks: false, tuneStatic: true, cockpit: false, fine: false, wake: false,
@@ -1028,10 +1083,10 @@ function addSongs(files, { keep = true } = {}) {
   let added = 0;
   for (const file of files) {
     const key = file.name + '|' + file.size;
-    if (!AUDIO.test(file.name) || have.has(key)) continue;
+    if (!isAudioFile(file) || have.has(key)) continue;
     have.add(key); added++;
     songs.push({ file, path: where(file) });
-    if (keep && prefs.keepSongs) lib.put('song', file).catch(() => {});
+    if (keep && prefs.keepSongs && !file.remoteUrl) lib.put('song', file).catch(() => {});
     if (keep) window.vtxClassicSync?.keepMedia('song', file);
   }
   songs.sort((a, b) => title(a).localeCompare(title(b), undefined, { numeric: true }));
@@ -1057,6 +1112,7 @@ function drawList() {
 function showNow() {
   const s = songs[current];
   $('nowTitle').textContent = s ? title(s) : 'VTX Producer';
+  $('nowTitle').toggleAttribute('data-empty', !s);
   $('lcdTitle').textContent = s ? title(s) : (songs.length ? 'Turn the tuning dial or tap a song.' : 'Add songs or a music folder.');
   const at = shown().indexOf(current);
   $('lcdNo').textContent = s ? `SONG ${String(at + 1).padStart(2, '0')} / ${String(shown().length).padStart(2, '0')}` : 'NO SONG';
@@ -1559,13 +1615,13 @@ function addTakes(files, { splitRadio = false, keep = true, force = false, quiet
   const songsFound = [];
   let added = 0;
   for (const file of files) {
-    if (!AUDIO.test(file.name)) continue;
+    if (!isAudioFile(file)) continue;
     const p = where(file);
     if (/(^|\/)exact copies\//i.test(p)) continue;
     if (splitRadio && /(^|\/)radio\//i.test(p)) { songsFound.push(file); continue; }
     if (takes.has(file.name)) continue;
     takes.set(file.name, { file, seconds: file.remoteUrl ? file.duration : undefined }); added++;
-    if (keep && (prefs.keepTakes || force)) lib.put('take', file).catch(() => say('Storage is full: ' + file.name + ' is not kept on this device.'));
+    if (keep && (prefs.keepTakes || force) && !file.remoteUrl) lib.put('take', file).catch(() => say('Storage is full: ' + file.name + ' is not kept on this device.'));
     if (keep) window.vtxClassicSync?.keepMedia('take', file);
   }
   autoPick(!quiet);
@@ -1939,7 +1995,7 @@ function renderPrompts() {
     const hosted = location.protocol !== 'file:';
     if (hosted) {
       let removed = [];
-      try { removed = JSON.parse(localStorage.getItem('vtx-classic-cloud-1') || '{}').removed || []; } catch {}
+      try { removed = JSON.parse(localStorage.getItem('vtx-classic-cloud-1' + CLASSIC_LOCAL_SUFFIX) || '{}').removed || []; } catch {}
       files = files.filter(file => !removed.includes(file.name));
     }
     if (files.length) { addTakes(files, { keep: false, quiet: hosted }); if (typeof renderTracks === 'function') renderTracks(); }
@@ -2484,7 +2540,7 @@ function addClip(trackId, name, start) {
 }
 async function importFiles(files, { stems = false } = {}) {
   audio();
-  const list = [...files].filter(f => AUDIO.test(f.name));
+  const list = [...files].filter(isAudioFile);
   if (!list.length) { say('No audio files in that selection.'); return; }
   addTakes(list, { force: true });
   checkpoint();
@@ -2925,7 +2981,7 @@ function attachTimeline() {
 }
 
 // ---------- save points: snapshots of the whole project in this browser ----------
-const PKEY = 'vtx-producer-points';
+const PKEY = 'vtx-producer-points' + CLASSIC_LOCAL_SUFFIX;
 const savePoints = () => { try { return JSON.parse(localStorage.getItem(PKEY) || '[]'); } catch { return []; } };
 function savePoint(name, auto = false) {
   try {
@@ -3560,7 +3616,8 @@ function showTab(id) {
     $('t-' + name).setAttribute('aria-selected', name === id);
   }
   activeTab = id; prefs.tab = id; persist();
-  window.scrollTo(0, 0);
+  if (CLASSIC_EMBED) document.querySelector('main').scrollTop = 0;
+  else window.scrollTo(0, 0);
   if (id === 'takes') requestAnimationFrame(drawWave);
   if (id === 'tracks') { renderTracks(); } else { $('play').innerHTML = icon(player.paused ? 'play' : 'pause'); showNow(); }
 }

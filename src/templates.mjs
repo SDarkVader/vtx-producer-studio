@@ -8,13 +8,13 @@ const templates = {
   blank: {
     label: "Blank sequence",
     name: "Untitled sequence",
-    picture: "Picture",
-    sound: ["Dialogue", "Foley", "Music"],
+    picture: "Video 1",
+    sound: ["Audio 1"],
   },
   song: {
     label: "Song session",
     name: "Untitled song",
-    sound: ["Lead vocals", "Backing vocals", "Drums and percussion", "Bass", "Instruments", "Samples and effects"],
+    sound: ["Audio 1", "Audio 2", "Audio 3", "Audio 4"],
   },
   foley: {
     label: "Foley session",

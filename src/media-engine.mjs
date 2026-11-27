@@ -137,6 +137,8 @@ function snapshot(project, assets, resolveUrl) {
       start: Math.max(0, number(clip.start)),
       in: Math.max(0, number(clip.in)),
       duration: Math.max(0, number(clip.duration)),
+      rate: clamp(number(clip.rate ?? clip.playbackRate, 1), 0.25, 4),
+      reverse: sourceKind(asset) === 'audio' && Boolean(clip.reverse ?? clip.rev),
       gain: baseValue(clip, 'gain'),
       pan: clamp(number(clip.pan), -1, 1),
       fadeIn: Math.max(0, number(clip.fadeIn)),
@@ -154,10 +156,10 @@ function snapshot(project, assets, resolveUrl) {
   const solo = [...tracks.values()].some((track) => track.solo);
   const visualSolo = [...tracks.values()].some((track) => track.kind === 'video' && track.solo);
   const picture = clips.filter((clip) =>
-    clip.track.kind === 'video' && !clip.track.muted && (!visualSolo || clip.track.solo)
+    !clip.muted && clip.track.kind === 'video' && !clip.track.muted && (!visualSolo || clip.track.solo)
     && ['video', 'image'].includes(clip.kind));
   const sound = clips.filter((clip) =>
-    !clip.track.muted && (!solo || clip.track.solo) && ['audio', 'video'].includes(clip.kind));
+    !clip.muted && !clip.track.muted && (!solo || clip.track.solo) && ['audio', 'video'].includes(clip.kind));
   return { clips, duration, picture, sound };
 }
 
@@ -246,12 +248,13 @@ function drawSource(context, element, { x, y, width, height }, flip) {
   }
 }
 
-function createPictureRenderer(canvas, suppliedVideo) {
+function createPictureRenderer(canvas, suppliedVideo, onDecodeError) {
   const context = canvas.getContext('2d', { alpha: false });
   const scratch = document.createElement('canvas');
   const layer = scratch.getContext('2d');
   const decoders = new Map();
-  let suppliedInUse = false;
+  let suppliedOwner = null;
+  let latestActiveError = null;
   let lastFrame = null;
   let redrawQueued = false;
   let destroyed = false;
@@ -272,9 +275,8 @@ function createPictureRenderer(canvas, suppliedVideo) {
     if (!clip.url) return null;
 
     const isImage = clip.kind === 'image';
-    const shared = !isImage && suppliedVideo && !suppliedInUse;
+    const shared = !isImage && suppliedVideo && !suppliedOwner;
     const element = isImage ? document.createElement('img') : shared ? suppliedVideo : makeVideo();
-    if (shared) suppliedInUse = true;
     element.crossOrigin = 'anonymous';
     if (!isImage) {
       element.muted = true;
@@ -282,39 +284,46 @@ function createPictureRenderer(canvas, suppliedVideo) {
       element.preload = 'auto';
     }
     const events = isImage ? ['load', 'error'] : ['loadeddata', 'seeked', 'error'];
-    for (const event of events) element.addEventListener(event, repaintSoon);
-    element.src = clip.url;
-    const decoder = { element, shared, isImage, url: clip.url, events, playPending: false, wanted: false };
+    const decoder = { element, shared, isImage, url: clip.url, events, playPending: false, wanted: false, failed: false };
+    decoder.changed = (event) => {
+      if (event.type === 'error') decoder.failed = true;
+      repaintSoon();
+    };
+    for (const event of events) element.addEventListener(event, decoder.changed);
+    if (shared) suppliedOwner = decoder;
     decoders.set(clip.id, decoder);
+    element.src = clip.url;
     return decoder;
   }
 
   function release(id, decoder) {
     const { element, shared, events, isImage } = decoder;
     decoder.wanted = false;
-    for (const event of events) element.removeEventListener(event, repaintSoon);
+    for (const event of events) element.removeEventListener(event, decoder.changed);
     if (!isImage) element.pause();
     element.removeAttribute('src');
     if (!isImage) element.load();
-    if (shared) suppliedInUse = false;
+    if (shared) suppliedOwner = null;
     decoders.delete(id);
   }
 
-  function sync(decoder, sourceTime, playing) {
+  function sync(decoder, sourceTime, playing, rate) {
     const { element, isImage } = decoder;
     if (isImage) return element.complete && element.naturalWidth > 0;
     if (element.readyState < 1) return false;
+    if (element.playbackRate !== rate) element.playbackRate = rate;
     const atEnd = Number.isFinite(element.duration) && sourceTime >= element.duration - 0.015;
     const target = atEnd ? Math.max(0, element.duration - 0.015) : sourceTime;
     decoder.wanted = playing && !atEnd;
-    if (Math.abs(element.currentTime - target) > (playing && !element.paused ? 0.19 : 0.026) && !element.seeking) {
+    const tolerance = playing && !element.paused ? Math.max(0.065, 0.13 * rate) : 0.012;
+    if (Math.abs(element.currentTime - target) > tolerance && !element.seeking) {
       element.currentTime = target;
     }
     if (decoder.wanted && element.paused && !decoder.playPending) {
       decoder.playPending = true;
       Promise.resolve(element.play()).catch(() => {}).finally(() => {
         decoder.playPending = false;
-        if (!decoder.wanted) element.pause();
+        if (!decoder.wanted && (!decoder.shared || suppliedOwner === decoder)) element.pause();
       });
     }
     if (!decoder.wanted && !element.paused) element.pause();
@@ -378,6 +387,8 @@ function createPictureRenderer(canvas, suppliedVideo) {
     context.fillRect(0, 0, canvas.width, canvas.height);
     const retained = new Set();
     const visible = [];
+    let decodeError = null;
+    let activeError = null;
     for (const clip of picture) {
       const elapsed = time - clip.start;
       if (elapsed < -1 || elapsed >= clip.duration + 0.4) continue;
@@ -385,7 +396,13 @@ function createPictureRenderer(canvas, suppliedVideo) {
       if (!decoder) continue;
       retained.add(clip.id);
       const isActive = elapsed >= 0 && elapsed < clip.duration;
-      const ready = sync(decoder, clip.in + clamp(elapsed, 0, clip.duration), playing && isActive);
+      if (decoder.failed || decoder.element.error) {
+        const message = 'This browser could not play ' + (clip.asset?.name ?? 'a source picture') + '.';
+        decodeError ??= message;
+        if (isActive) activeError ??= message;
+        continue;
+      }
+      const ready = sync(decoder, clip.in + clamp(elapsed, 0, clip.duration) * clip.rate, playing && isActive, clip.rate);
       if (ready && isActive) {
         const visual = clip.animation ? valuesAt(clip.animation, elapsed) : clip;
         visible.push({ clip, decoder, visual, opacity: envelope(clip, elapsed) * visual.opacity });
@@ -397,6 +414,11 @@ function createPictureRenderer(canvas, suppliedVideo) {
     // Upper timeline lanes appear above lower ones. Later clips win when a lane overlaps itself.
     visible.sort((a, b) => b.clip.track.index - a.clip.track.index || a.clip.start - b.clip.start);
     for (const { decoder, clip, visual, opacity } of visible) draw(decoder, clip, visual, opacity);
+    if (activeError !== latestActiveError) {
+      latestActiveError = activeError;
+      if (activeError) onDecodeError?.(activeError);
+    }
+    return decodeError;
   }
 
   async function prepare(picture) {
@@ -426,12 +448,12 @@ function createPictureRenderer(canvas, suppliedVideo) {
           if (element.complete && element.naturalWidth) finish();
           return;
         }
-        if (sync(decoder, clip.in, false)) finish();
+        if (sync(decoder, clip.in, false, clip.rate)) finish();
       }
       element.addEventListener(readyEvent, ready);
       element.addEventListener('seeked', ready);
       element.addEventListener('error', failed);
-      if (element.error) failed();
+      if (decoder.failed || element.error) failed();
       else ready();
     })));
   }
@@ -446,6 +468,19 @@ function createPictureRenderer(canvas, suppliedVideo) {
 }
 
 const impulses = new WeakMap();
+const reversedBuffers = new WeakMap();
+
+function reverseBuffer(context, buffer) {
+  if (reversedBuffers.has(buffer)) return reversedBuffers.get(buffer);
+  const result = context.createBuffer(buffer.numberOfChannels, buffer.length, buffer.sampleRate);
+  for (let channel = 0; channel < buffer.numberOfChannels; channel += 1) {
+    const input = buffer.getChannelData(channel);
+    const output = result.getChannelData(channel);
+    for (let sample = 0; sample < input.length; sample += 1) output[sample] = input[input.length - 1 - sample];
+  }
+  reversedBuffers.set(buffer, result);
+  return result;
+}
 
 function makeImpulse(context, seconds) {
   if (!impulses.has(context)) impulses.set(context, new Map());
@@ -568,18 +603,20 @@ function makeMixer(context, destination) {
 
   function schedule(clip, buffer, startAt, clockStart) {
     const position = Math.max(0, startAt - clip.start);
-    const until = Math.min(clip.duration, buffer.duration - clip.in);
+    const until = Math.min(clip.duration, (buffer.duration - clip.in) / clip.rate);
     if (position >= until) return;
     const when = clockStart + Math.max(0, clip.start - startAt);
     const source = retain(context.createBufferSource());
-    source.buffer = buffer;
+    source.buffer = clip.reverse ? reverseBuffer(context, buffer) : buffer;
+    source.playbackRate.value = clip.rate;
     const fades = volume(1);
     setEnvelope(fades.gain, clip, position, until, when);
     const input = volume(clip.gain);
     setAutomation(input.gain, clip.animation?.gain, position, until, when);
     source.connect(fades).connect(input);
     pan(applyEffect(input, clip), clip.pan).connect(trackOutput(clip.track));
-    source.start(when, clip.in + position, until - position);
+    const offset = clip.reverse ? Math.max(0, buffer.duration - clip.in - until * clip.rate) : clip.in;
+    source.start(when, offset + position * clip.rate, (until - position) * clip.rate);
     voices.push(source);
   }
 
@@ -641,7 +678,7 @@ function encodeWave(buffer) {
 export function createMediaEngine({
   video, canvas, onTime = () => {}, onState = () => {}, getProject, getAssets, resolveUrl,
 }) {
-  const picture = createPictureRenderer(canvas, video);
+  const picture = createPictureRenderer(canvas, video, notify);
   const decoded = new Map();
   let decoder;
   let context;
@@ -687,26 +724,31 @@ export function createMediaEngine({
     return task;
   }
 
-  async function prepareAudio(clips) {
+  async function prepareAudio(clips, onWarning) {
     // Decode once for repeated uses of the same media. Some video files contain no audio stream.
-    const results = await Promise.allSettled(clips.map(async (clip) => ({ clip, buffer: await decode(clip) })));
+    const audible = clips.filter((clip) => clip.track.gain > 0 && clip.asset?.hasAudio !== false
+      && (clip.animation ? clip.animation.gain.some(([, value]) => value > 0) : clip.gain > 0));
+    const results = await Promise.allSettled(audible.map(async (clip) => ({ clip, buffer: await decode(clip) })));
     const audio = [];
     const unsupportedAudio = [];
     for (const [index, result] of results.entries()) {
       if (result.status === 'fulfilled') audio.push(result.value);
-      else if (clips[index].kind === 'audio' || !clips[index].url || clips[index].asset?.hasAudio === true) {
-        unsupportedAudio.push(clips[index].asset?.name ?? clips[index].asset?.label ?? 'an audio source');
+      else if (audible[index].kind === 'audio' || !audible[index].url || audible[index].asset?.hasAudio === true) {
+        unsupportedAudio.push(audible[index].asset?.name ?? audible[index].asset?.label ?? 'an audio source');
       }
     }
     if (unsupportedAudio.length) {
-      throw new Error('Could not decode ' + [...new Set(unsupportedAudio)].join(', ') + '. Try WAV, MP3 or AAC.');
+      const message = 'Could not decode ' + [...new Set(unsupportedAudio)].join(', ') + '. Try WAV, MP3 or AAC.';
+      if (onWarning) onWarning(message);
+      else throw new Error(message);
     }
     return audio;
   }
 
   function renderVideo() {
-    const project = transport?.project ?? read();
-    picture.render({ picture: project.picture, time: current, playing });
+    const next = read().picture;
+    if (transport) transport.picture = next;
+    picture.render({ picture: next, time: current, playing: Boolean(transport?.started) });
   }
 
   function stopPlayback() {
@@ -721,20 +763,34 @@ export function createMediaEngine({
 
   function advance() {
     if (!playing || !transport || destroyed) return;
-    const { project, from, clockStart } = transport;
+    const active = transport;
+    const { project, from, clockStart } = active;
+    const started = context.currentTime >= clockStart;
     const time = Math.min(project.duration, from + Math.max(0, context.currentTime - clockStart));
     setTime(time);
+    if (started && !active.started) {
+      active.started = true;
+      try {
+        active.onStart?.(from);
+      } catch (error) {
+        stopPlayback();
+        renderVideo();
+        notify(error?.message || String(error));
+        return;
+      }
+      if (transport !== active) return;
+    }
     if (time >= project.duration) {
       stopPlayback();
       renderVideo();
       notify();
       return;
     }
-    renderVideo();
+    picture.render({ picture: active.picture, time, playing: started });
     timer = requestAnimationFrame(advance);
   }
 
-  async function play(time) {
+  async function play(time, { onStart } = {}) {
     if (exporting || destroyed) return;
     if (playing && time == null) return;
     stopPlayback();
@@ -750,16 +806,19 @@ export function createMediaEngine({
     }
     try {
       const audio = liveContext();
+      let warning = null;
+      const canPlayPicture = project.picture.some((clip) => clip.url);
       const [, audioSources] = await Promise.all([
-        audio.resume(), prepareAudio(project.sound.filter((clip) => clip.start + clip.duration > from)),
+        audio.resume(), prepareAudio(project.sound.filter((clip) => clip.start + clip.duration > from),
+          canPlayPicture ? (message) => { warning = message; } : undefined),
       ]);
       if (generation !== pending || destroyed) return;
       const clockStart = audio.currentTime + 0.045;
       mixer = makeMixer(audio, audio.destination);
       for (const { clip, buffer } of audioSources) mixer.schedule(clip, buffer, from, clockStart);
-      transport = { project, from, clockStart };
+      transport = { project, picture: read().picture, from, clockStart, onStart, started: false };
       playing = true;
-      notify();
+      notify(warning);
       advance();
     } catch (error) {
       if (generation !== pending || destroyed) return;
@@ -781,6 +840,44 @@ export function createMediaEngine({
     pending += 1;
     setTime(clamp(number(time), 0, read().duration));
     renderVideo();
+  }
+
+  async function extractAudio(asset, { in: start = 0, duration } = {}) {
+    if (destroyed) throw new Error('The media engine is closed.');
+    const url = asset && resolveUrl(asset);
+    if (!url || !['audio', 'video'].includes(sourceKind(asset))) {
+      throw new Error('Select an available audio or video file.');
+    }
+    let input;
+    try {
+      input = await decode({ asset, url });
+    } catch {
+      throw new Error('This browser could not extract a readable audio stream from ' + (asset.name || 'this file') + '.');
+    }
+    if (destroyed) throw new Error('Audio extraction was cancelled.');
+
+    const offset = Math.round(clamp(number(start), 0, input.duration) * input.sampleRate);
+    const remaining = input.length - offset;
+    const length = Math.round(clamp(number(duration) * input.sampleRate, 0, remaining));
+    const frames = duration == null ? remaining : length;
+    if (!frames) throw new Error('The selected range contains no audio frames.');
+
+    if (input.sampleRate === sampleRate && input.numberOfChannels <= 2) {
+      return encodeWave({
+        sampleRate, length: frames, numberOfChannels: input.numberOfChannels,
+        getChannelData: (channel) => input.getChannelData(channel).subarray(offset, offset + frames),
+      });
+    }
+
+    const OfflineAudio = offlineContextClass();
+    if (!OfflineAudio) throw new Error('48 kHz audio extraction is unavailable in this browser.');
+    const outputFrames = Math.max(1, Math.round(frames * sampleRate / input.sampleRate));
+    const offline = new OfflineAudio(2, outputFrames, sampleRate);
+    const source = offline.createBufferSource();
+    source.buffer = input;
+    source.connect(offline.destination);
+    source.start(0, offset / input.sampleRate, frames / input.sampleRate);
+    return encodeWave(await offline.startRendering());
   }
 
   async function exportWave({ trackId } = {}) {
@@ -847,7 +944,8 @@ export function createMediaEngine({
       capture = surface.captureStream(framesPerSecond);
       for (const streamTrack of destination.stream.getAudioTracks()) capture.addTrack(streamTrack);
       recording = new Recorder(capture, mimeType ? { mimeType } : undefined);
-      renderer.render({ picture: project.picture, time: 0, playing: false });
+      const firstError = renderer.render({ picture: project.picture, time: 0, playing: false });
+      if (firstError) throw new Error(firstError);
       const blob = await new Promise((resolve, reject) => {
         const parts = [];
         recording.ondataavailable = ({ data }) => { if (data.size) parts.push(data); };
@@ -867,7 +965,8 @@ export function createMediaEngine({
               if (recording.state !== 'inactive') recording.stop();
               return;
             }
-            renderer.render({ picture: project.picture, time, playing: audio.currentTime >= start });
+            const error = renderer.render({ picture: project.picture, time, playing: audio.currentTime >= start });
+            if (error) throw new Error(error);
             exportFrame = requestAnimationFrame(frame);
           } catch (error) {
             reject(error);
@@ -901,5 +1000,5 @@ export function createMediaEngine({
     context?.close().catch(() => {});
   }
 
-  return { play, pause, seek, renderVideo, exportWave, exportVideo, destroy };
+  return { play, pause, seek, renderVideo, extractAudio, exportWave, exportVideo, destroy };
 }
