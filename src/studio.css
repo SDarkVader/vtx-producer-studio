@@ -171,6 +171,10 @@ main { max-width: 1920px; margin: 0 auto; padding: 0 17px 20px; }
 .film-frame canvas { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
 #decoder { position: absolute; pointer-events: none; width: 1px; height: 1px; opacity: 0; }
 #source { display: grid; position: absolute; inset: 9px; place-items: center; overflow: hidden; background: #111315; }
+#source:has(.source-controls) { grid-template-rows: minmax(0,1fr) auto; }
+.source-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px; width: 100%; padding: 5px 2px; background: var(--surface); }
+.source-controls button { min-height: 26px; padding-inline: 5px; font-size: 11px; }
+.source-controls small { color: var(--muted); font: 10px var(--mono); }
 .source-media { max-width: 100%; max-height: 100%; object-fit: contain; }
 audio.source-media { width: min(90%, 425px); }
 .monitor-empty { display: grid; position: absolute; place-items: center; gap: 7px; inset: 10px; align-content: center; color: var(--muted); background: #141618; text-align: center; }

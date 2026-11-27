@@ -814,7 +814,7 @@ export function createMediaEngine({
     }
   }
 
-  async function exportVideo({ width = 1280, height = 720, fps = 30 } = {}) {
+  async function exportVideo({ width = 1280, height = 720, fps = 30, format = 'auto' } = {}) {
     if (destroyed || exporting) throw new Error('The media engine is busy.');
     const project = read();
     if (!project.duration || !project.picture.length) throw new Error('Add a video clip before exporting a sequence.');
@@ -825,6 +825,9 @@ export function createMediaEngine({
     const framesPerSecond = clamp(number(fps, 30), 1, 60);
     const Recorder = globalThis.MediaRecorder;
     if (!surface.captureStream || !Recorder) throw new Error('Video export is unavailable in this browser.');
+    const requested = format === 'mp4' || format === 'webm' ? format : null;
+    const mimeType = outputTypes.find((type) => (!requested || type.startsWith('video/' + requested)) && Recorder.isTypeSupported?.(type));
+    if (requested && !mimeType) throw new Error(requested.toUpperCase() + ' export is unavailable in this browser. Choose Auto or another format.');
     const renderer = createPictureRenderer(surface);
     const audio = liveContext();
     const resume = audio.resume();
@@ -843,7 +846,6 @@ export function createMediaEngine({
       mixdown = makeMixer(audio, destination);
       capture = surface.captureStream(framesPerSecond);
       for (const streamTrack of destination.stream.getAudioTracks()) capture.addTrack(streamTrack);
-      const mimeType = outputTypes.find((type) => Recorder.isTypeSupported?.(type));
       recording = new Recorder(capture, mimeType ? { mimeType } : undefined);
       renderer.render({ picture: project.picture, time: 0, playing: false });
       const blob = await new Promise((resolve, reject) => {

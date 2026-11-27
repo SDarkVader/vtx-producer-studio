@@ -2,6 +2,7 @@ import {bearingAssets,bearingFolderUrl} from './bearing.mjs';
 import {makeProject,projectPresets} from './templates.mjs';
 import {createMediaEngine,looks,effects,keyframeValues} from './media-engine.mjs';
 import {formatCueCsv,formatDescriptBrief,validateDescriptUrl,descriptHome,downloadBlob} from './handoff.mjs';
+import {drawWaveform} from './waveforms.mjs';
 
 const $ = id => document.getElementById(id);
 const set = (id, fn) => $(id).addEventListener('click', fn);
@@ -45,6 +46,7 @@ let project = starter(), revision = 0, epoch = 0, dirty = false, saving = null, 
 let projectList = [], assets = new Map(bearing), localUploads = new Map(), selectedClip, selectedTrack;
 let step = 'edit', elapsed = 0, playing = false, waitingForPlay = false, loop = false, snap = true, exporting = false, sourceOpen = false, focal = false;
 let past = [], future = [], playhead, scaleSeconds = 15, recordState = null, uploadedOk = true;
+let inspectorTab = 'Trim & placement';
 let toastTimer;
 const local = {
   get(key) { try { return JSON.parse(localStorage.getItem('vtx-studio:' + key)); } catch { return null; } },
@@ -339,7 +341,20 @@ function preview(asset) {
   node.src = url;
   if (asset.kind==='image') node.alt = asset.name;
   else { node.controls = true; node.playsInline = true; node.preload='metadata'; }
-  source.replaceChildren(node);
+  const controls=make('div','source-controls');
+  if (asset.kind!=='image') {
+    let markIn=0,markOut=asset.duration || 0;
+    node.addEventListener('loadedmetadata',()=>{ if (!markOut && Number.isFinite(node.duration)) markOut=node.duration; });
+    const marks=make('small',null,'Use the source player to find your in and out points.');
+    const setMark=(isOut)=>{
+      if (isOut) markOut=Math.max(markIn+frame,node.currentTime);
+      else markIn=Math.max(0,Math.min(node.currentTime,(markOut || node.duration)-frame));
+      marks.textContent=timecode(markIn)+' → '+timecode(markOut);
+    };
+    controls.append(button('Mark in',()=>setMark(false)),button('Mark out',()=>setMark(true)),
+      button('Add marked range',()=>void place(asset,null,elapsed,{in:markIn,out:markOut}),null,'primary'),marks);
+  } else controls.append(button('Add still at playhead',()=>void place(asset,null,elapsed),null,'primary'));
+  source.replaceChildren(node,controls);
   source.hidden = false;
   sourceOpen = true;
   $('canvas').hidden = true;
@@ -417,7 +432,7 @@ async function importFiles(files) {
 }
 function makeTrack(name,kind) { return {id:uid(),name,kind,muted:false,solo:false,gain:1,pan:0}; }
 function compatible(track,asset) { return track && (asset.kind==='audio' ? track.kind==='audio' : track.kind==='video'); }
-async function place(asset,trackId,time) {
+async function place(asset,trackId,time,range) {
   if (!resolveUrl(asset) || asset.kind==='document') return;
   const duration = asset.duration || (asset.kind==='image' ? 5 : await readDuration(asset.url,asset.kind));
   if (!duration) { toast('This browser could not open the source. Try a WAV, H.264 MP4 or browser-compatible version.'); return; }
@@ -425,7 +440,9 @@ async function place(asset,trackId,time) {
   if (trackId && !compatible(preferred,asset)) { toast('Choose a compatible picture or sound track.'); return; }
   const target=compatible(preferred,asset) ? preferred : project.tracks.find(track=>compatible(track,asset));
   const track=target || makeTrack(asset.kind==='audio'?'Audio':'Picture',asset.kind==='audio'?'audio':'video');
-  const clip={id:uid(),trackId:track.id,assetId:asset.id,start:ms(time),in:0,duration:ms(duration),gain:1,pan:0,fadeIn:0,fadeOut:0,look:'original',effect:'dry',intensity:.65};
+  const sourceIn=clamp(range?.in || 0,0,Math.max(0,duration-frame));
+  const sourceOut=clamp(range?.out || duration,sourceIn+Math.min(frame,duration),duration);
+  const clip={id:uid(),trackId:track.id,assetId:asset.id,start:ms(time),in:ms(sourceIn),duration:ms(sourceOut-sourceIn),gain:1,pan:0,fadeIn:0,fadeOut:0,look:'original',effect:'dry',intensity:.65};
   change(()=>{
     if (!target) project.tracks.push(track);
     project.clips.push(clip);
@@ -514,6 +531,12 @@ function renderTimeline() {
       position(node,clip.start,clip.duration);
       const label=make('span','clip-label',asset?.name || 'Missing media');
       const length=make('small','clip-length',timecode(clip.duration).slice(0,5));
+      if (asset?.kind==='audio' && resolveUrl(asset)) {
+        const wave=make('canvas','waveform');
+        wave.setAttribute('aria-hidden','true');
+        node.append(wave);
+        requestAnimationFrame(()=>{ if(wave.isConnected) void drawWaveform(wave,asset,clip); });
+      }
       node.append(make('span','edge in'),label,length,make('span','edge out'));
       for (const key of clip.keyframes || []) {
         if (key.time > clip.duration) continue;
@@ -660,6 +683,7 @@ function renderInspector() {
   const clip=project.clips.find(item=>item.id===selectedClip);
   const track=project.tracks.find(item=>item.id===selectedTrack);
   $('selection-type').textContent=clip?'Clip':track?'Track':'';
+  $('keyframe').disabled=!clip;
   if (!clip && !track) {
     wrapper.append(make('p','empty','Select a clip or track to open its controls.'));
     $('inspector').replaceChildren(wrapper);
@@ -720,6 +744,16 @@ function renderInspector() {
       const copy={...clone(clip),id:uid(),start:ms(clip.start+clip.duration)};
       project.clips.push(copy); selectedClip=copy.id;
     })),button('Remove clip',removeClip)));
+  const groups=[...wrapper.querySelectorAll('.inspector-group')];
+  const titles=groups.map(item=>item.querySelector('h3').textContent);
+  if (!titles.includes(inspectorTab)) inspectorTab=titles[0];
+  function chooseInspector(value) {
+    inspectorTab=value;
+    for (let i=0;i<groups.length;i++) groups[i].hidden=titles[i]!==value;
+  }
+  const tabs=choice('Clip controls',titles.map(title=>[title,title]),inspectorTab,chooseInspector);
+  wrapper.children[0].after(tabs);
+  chooseInspector(inspectorTab);
   $('inspector').replaceChildren(wrapper);
 }
 function editKeyframe(clip,picture,at=ms(elapsed-clip.start)) {
@@ -831,6 +865,7 @@ function renderStep() {
   }
   const resolution=select([['1280','HD · 1280×720'],['1920','Full HD · 1920×1080'],['854','540p proxy · 854×480']],'1280');
   const rate=select([['24','24 fps'],['25','25 fps'],['30','30 fps'],['60','60 fps']],'30');
+  const format=select([['auto','Auto · MP4 preferred'],['mp4','MP4'],['webm','WebM']],'auto');
   const wavTrack=select([['','Full stereo mix'],...project.tracks.map(track=>[track.id,track.name])],'');
   const filename=Object.assign(make('input'),{value:project.name,placeholder:'Export filename',maxLength:100});
   const saveLink=Object.assign(make('input'),{type:'url',value:project.descriptUrl || '',placeholder:'https://web.descript.com/…'});
@@ -844,9 +879,9 @@ function renderStep() {
   const chooseImport=Object.assign(make('input'),{type:'file',accept:'.json,application/json',hidden:true});
   chooseImport.addEventListener('change',()=>void importProject(chooseImport.files[0]));
   panel.replaceChildren(
-    section('Video',make('p',null,'The export runs in real time. Keep this tab visible. The browser selects MP4 or WebM.'),
-      field('Filename',filename),field('Resolution',resolution),field('Frame rate',rate),
-      actions(button('Render video',()=>void renderFile('video',{width:+resolution.value,height:{854:480,1280:720,1920:1080}[resolution.value],fps:+rate.value},filename.value),null,'primary'))),
+    section('Video',make('p',null,'The export runs in real time. Keep this tab visible. Available formats depend on your browser.'),
+      field('Filename',filename),field('Resolution',resolution),field('Frame rate',rate),field('Video format',format),
+      actions(button('Render video',()=>void renderFile('video',{width:+resolution.value,height:{854:480,1280:720,1920:1080}[resolution.value],fps:+rate.value,format:format.value},filename.value),null,'primary'))),
     section('Audio',make('p',null,'48 kHz stereo WAV for the full mix or an individual timeline track.'),
       field('Audio source',wavTrack),actions(button('Export WAV',()=>void renderFile('wav',{trackId:wavTrack.value || undefined},filename.value),null,'primary'))),
     section('Project files',actions(button('Download project JSON',saveProjectFile),button('Import project JSON',()=>chooseImport.click()),button('Download cue CSV',downloadCues)),chooseImport),
@@ -1007,6 +1042,14 @@ set('loop',()=>{loop=!loop;$('loop').setAttribute('aria-pressed',loop);});
 set('undo',()=>undo());
 set('redo',()=>undo(true));
 set('split',split);
+set('keyframe',()=>{
+  const clip=project.clips.find(item=>item.id===selectedClip);
+  if (clip) {
+    inspectorTab='Keyframes';
+    renderInspector();
+    editKeyframe(clip,project.tracks.find(track=>track.id===clip.trackId)?.kind==='video');
+  }
+});
 set('marker',()=>cueDialog());
 set('tracks',addTrack);
 set('record',()=>void toggleRecording());

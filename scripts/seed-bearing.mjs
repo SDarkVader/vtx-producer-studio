@@ -13,7 +13,9 @@ const uploadConcurrency = 3;
 const referenceVideo = bearingAssets[0];
 
 async function readConfiguration() {
+  if (stdin.isTTY) stdin.setRawMode(true);
   const input = createInterface({ input: stdin, terminal: false });
+  if (stdin.isTTY) console.error('Ready for import configuration on stdin (input is hidden).');
   let configuration;
   try {
     for await (const line of input) {
@@ -24,6 +26,7 @@ async function readConfiguration() {
     throw new Error("Expected one JSON object with origin, token, and packDir on standard input.");
   } finally {
     input.close();
+    if (stdin.isTTY) stdin.setRawMode(false);
   }
 
   const { origin, token, packDir } = configuration ?? {};
