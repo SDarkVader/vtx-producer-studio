@@ -1118,6 +1118,9 @@ function switchWorkspace(next,focus=false) {
   if (next!==workspace) {
     if (next==='audio') {
       engine.pause();
+      const popup=$('track-menu');
+      if (popup.hidePopover && popup.matches(':popover-open')) popup.hidePopover();
+      popup.hidden=true;
       if (document.fullscreenElement) void document.exitFullscreen().catch(()=>{});
       document.querySelector('.viewer').classList.remove('fullwindow');
       radio.activate(project.id);

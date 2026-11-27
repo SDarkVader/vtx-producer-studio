@@ -192,6 +192,7 @@ body[data-workspace=audio] #export { display:none; }
     grid-template-rows:minmax(112px,1fr) 8px clamp(82px,var(--timeline-size,min(22dvh,177px)),28dvh) 8px clamp(102px,var(--mixer-size,min(21dvh,150px)),34dvh); }
   #video-workspace .workstation { min-height:0; }
   #video-workspace .workstation > .panel { height:100%; min-height:0; }
+  #timeline-pane,#mixer-pane { margin-top:0; }
   #timeline-pane { display:flex; min-height:0; flex-direction:column; }
   #timeline-scroll { flex:1; min-height:0; max-height:none; }
   .pane-resize { display:grid; place-items:center; cursor:row-resize; touch-action:none; }
