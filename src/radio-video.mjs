@@ -202,7 +202,7 @@ export function createRadioVideoBridge({frame,getProjectId,onHandoff,onCatalog,o
     if (closed || id===projectId) return;
     reset();
     projectId=id;
-    frame.src='/classic?embedded=1&project='+encodeURIComponent(id);
+    frame.src='/classic?embedded=1&dock=1&project='+encodeURIComponent(id);
   }
   function deactivate() {
     if (closed || !projectId) return;

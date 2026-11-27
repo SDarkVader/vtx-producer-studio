@@ -82,7 +82,7 @@ const {el,button,select,field,number,choice,check,group,row,flip}=ui;
 let project=makeProject(), version=0, dirty=false, revision=0, saving, saveTimer, conflict, loading=false;
 let projects=[], assets=new Map(), pending=new Map(), imports=false, past=[], future=[];
 let selectedTrack=null, selectedClip=null, selectedAsset=null, expanded=new Set(['Timing']);
-let workspace='video', radioReadyFor=null, radioMediaSignature='', radioTransfer=false, videoAudioJob=null;
+let dockStarted=false, radioReadyFor=null, radioMediaSignature='', radioTransfer=false, videoAudioJob=null;
 const videoAudioTasks=new Map();
 const failedVideoAudio=new Map();
 let time=0, source=null, cursor, scale=15, snap=true, loop=false, playback={}, error='', waiting=false;
@@ -320,7 +320,7 @@ function activate(next,versionNumber=0) {
   engine.seek(time);
   status('saved',version?'Saved to cloud':'New project');
   render();
-  if (workspace==='audio') radio.activate(project.id);
+  if (dockStarted) radio.activate(project.id);
 }
 async function openProject(id,{initial=false}={}) {
   if (!id || loading || recorder || openingMic || imports || exportBusy || radioTransfer) {updateProjectList();return;}
@@ -794,21 +794,17 @@ function render() {
   renderBin();renderTimeline();renderInspector();renderVideoMixer();renderMonitor();renderAudioSources();sendAudioMedia();
 }
 
-function wirePanelResize(name,other,min,maximumFraction) {
-  const divider=$(name+'-divider'), panel=$(name+'-pane'), video=$('video-workspace');
-  const saved=local.get('size:'+name);
-  if(Number.isFinite(saved))video.style.setProperty('--'+name+'-size',saved+'px');
+function wireSplit(divider,panel,{min,max,apply,persist}) {
   const height=()=>Math.round(panel.getBoundingClientRect().height);
-  const max=()=>Math.max(min,Math.min(Math.round(innerHeight*maximumFraction),Math.round(video.clientHeight-$(other+'-pane').getBoundingClientRect().height-132)));
   const updateAria=()=>{
+    divider.setAttribute('aria-valuemin',min());
     divider.setAttribute('aria-valuenow',height());
     divider.setAttribute('aria-valuemax',max());
   };
   const adjust=value=>{
-    video.style.setProperty('--'+name+'-size',clamp(Math.round(value),min,max())+'px');
+    apply(clamp(Math.round(value),min(),max()));
     updateAria();
   };
-  const persist=()=>local.set('size:'+name,height());
   new ResizeObserver(updateAria).observe(panel);
   divider.addEventListener('pointerdown',event=>{
     if(event.button!==0)return;
@@ -819,18 +815,52 @@ function wirePanelResize(name,other,min,maximumFraction) {
       if(end.pointerId!==pointer)return;
       divider.removeEventListener('pointermove',drag);
       divider.removeEventListener('lostpointercapture',done);
-      persist();
+      persist(height());
     };
     divider.addEventListener('pointermove',drag);
     divider.addEventListener('lostpointercapture',done);
   });
   divider.addEventListener('keydown',event=>{
-    const values={ArrowUp:height()+14,ArrowDown:height()-14,Home:min,End:max()};
+    const values={ArrowUp:height()+14,ArrowDown:height()-14,Home:min(),End:max()};
     if(!(event.key in values))return;
-    event.preventDefault();adjust(values[event.key]);persist();
+    event.preventDefault();event.stopPropagation();adjust(values[event.key]);persist(height());
   });
 }
 
+function setupWorkspace() {
+  const root=$('production-workspace'), video=$('video-workspace'), splitter=$('audio-divider');
+  const compact=matchMedia('(max-width:730px)');
+  const variant=()=>compact.matches?'compact':'wide';
+  const px=(name)=>parseFloat(getComputedStyle(root).getPropertyValue(name))||0;
+  const setSize=(node,name,value)=>node.style.setProperty(name,value+'px');
+  for(const size of ['compact','wide']) {
+    const saved=local.get('size:audio-'+size);
+    if(Number.isFinite(saved))setSize(root,'--audio-size-'+size,saved);
+  }
+  wireSplit(splitter,$('audio-workspace'),{
+    min:()=>px('--audio-min'),
+    max:()=>Math.max(px('--audio-min'),Math.floor(root.clientHeight-px('padding-bottom')-splitter.offsetHeight-px('--video-min'))),
+    apply:value=>setSize(root,'--audio-size-'+variant(),value),
+    persist:value=>local.set('size:audio-'+variant(),value),
+  });
+  const timelineSize=local.get('size:timeline');
+  if(Number.isFinite(timelineSize)) setSize(video,'--timeline-size',timelineSize);
+  const showMixer=open=>{
+    video.dataset.mixer=open?'open':'closed';
+    $('show-video-mixer').setAttribute('aria-expanded',open);
+  };
+  showMixer(local.get('video-mixer')===true);
+  click('show-video-mixer',()=>{
+    const open=video.dataset.mixer!=='open';
+    showMixer(open);local.set('video-mixer',open);
+  });
+  wireSplit($('timeline-divider'),$('timeline-pane'),{
+    min:()=>video.dataset.mixer==='open'?66:68,
+    max:()=>Math.max(68,Math.floor(video.clientHeight*(video.dataset.mixer==='open'?.36:.40))),
+    apply:value=>setSize(video,'--timeline-size',value),
+    persist:value=>local.set('size:timeline',value),
+  });
+}
 function cueDialog(marker) {
   const label=Object.assign(el('input'),{value:marker?.label || '',placeholder:'Describe this cue',maxLength:140});
   const when=Object.assign(el('input'),{value:clock(marker?.time ?? time)});
@@ -1087,7 +1117,7 @@ function canEditAudio(asset) {
 }
 function renderAudioSources() {
   const select=$('audio-source'), previous=select.value;
-  const choices=[new Option('Choose a track or source…','')];
+  const choices=[new Option('From Video…','')];
   const group=(label,options)=>{
     if (!options.length) return;
     const node=Object.assign(el('optgroup'),{label});
@@ -1113,39 +1143,15 @@ function sendAudioMedia() {
   const signature=assetIds.join(',');
   if (signature!==radioMediaSignature && radio.notify('vtx-classic:project-media',{assetIds})) radioMediaSignature=signature;
 }
-function switchWorkspace(next,focus=false) {
-  if (next==='audio' && (recorder || openingMic || exportBusy || loading)) {note('Finish the current operation first.');return false;}
-  if (next!==workspace) {
-    if (next==='audio') {
-      engine.pause();
-      const popup=$('track-menu');
-      if (popup.hidePopover && popup.matches(':popover-open')) popup.hidePopover();
-      popup.hidden=true;
-      if (document.fullscreenElement) void document.exitFullscreen().catch(()=>{});
-      document.querySelector('.viewer').classList.remove('fullwindow');
-      radio.activate(project.id);
-      radio.notify('vtx-classic:resume');
-      void syncProjectVideoAudio();
-    } else radio.pause();
-    workspace=next;
-    document.body.dataset.workspace=next;
-    $('video-workspace').hidden=next!=='video';
-    $('audio-workspace').hidden=next!=='audio';
-    for (const item of ['video','audio']) {
-      const tab=$(item+'-tab');
-      tab.setAttribute('aria-selected',item===next);
-      tab.tabIndex=item===next?0:-1;
-    }
-  }
-  if (focus) $(next+'-tab').focus();
-  return true;
-}
 async function flushRadio() {
   if (radioReadyFor!==project.id) return true;
   try {
     await radio.command('vtx-classic:save',{}, {timeout:30000});
     return true;
   } catch(error) {note(error.message);return false;}
+}
+async function saveWorkspace() {
+  if (await flushRadio()) await save(true);
 }
 const projectAudioId = async videoId => {
   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(videoId));
@@ -1203,7 +1209,7 @@ async function syncProjectVideoAudio(ids=project.mediaIds) {
   finally {if(videoAudioJob===job)videoAudioJob=null;}
 }
 async function sendToAudio(selection) {
-  if (radioTransfer || recorder || openingMic || exportBusy) return;
+  if (radioTransfer || recorder || openingMic || exportBusy || loading) return;
   const owner=project.id, missing=[];
   radioTransfer=true;
   renderAudioSources();
@@ -1215,7 +1221,8 @@ async function sendToAudio(selection) {
         return {assetId:audio.id,offset};
       },
       onMissing:(name)=>missing.push(name)});
-    if (project.id!==owner || !switchWorkspace('audio')) return;
+    if (project.id!==owner) return;
+    radio.activate(owner);
     const used=[...new Set(tracks.flatMap(track=>track.clips.map(clip=>clip.assetId)))];
     if (used.some(id=>!project.mediaIds.includes(id))) {
       includeMedia(project,used);markDirty();render();
@@ -1233,7 +1240,6 @@ async function receiveAudio(data,returned) {
   const result=audioToVideo(project,assets,data);
   if (result.changed && !modify(()=>{project=result.project;},{history:data.mode==='arrangement'})) return;
   if (!returned) return;
-  if (workspace==='audio') switchWorkspace('video');
   $('bin-scope').value='project';$('bin-search').value='';
   renderBin();
   if (result.missing.length) note('Some audio sources could not be opened.');
@@ -1244,24 +1250,14 @@ const radio=createRadioVideoBridge({frame:$('audio-frame'),getProjectId:()=>proj
   onReady({projectId}) {
     if (project.id!==projectId) return;
     radioReadyFor=projectId;radioMediaSignature='';sendAudioMedia();
-    if (workspace==='audio') radio.notify('vtx-classic:resume');
-    else radio.pause();
+    radio.notify('vtx-classic:resume');
     void syncProjectVideoAudio();
   },
   onCatalog:data=>receiveAudio(data,false),onHandoff:data=>receiveAudio(data,true),
   onSaved({projectId}) {if (projectId===project.id && !version) void save(true);},
   onError:error=>note(error.message),
 });
-for (const name of ['video','audio']) {
-  click(name+'-tab',()=>switchWorkspace(name));
-  $(name+'-tab').addEventListener('keydown',event=>{
-    if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
-    event.preventDefault();
-    switchWorkspace(event.key==='Home'?'video':event.key==='End'?'audio':name==='video'?'audio':'video',true);
-  });
-}
-wirePanelResize('timeline','mixer',82,.28);
-wirePanelResize('mixer','timeline',102,.34);
+setupWorkspace();
 $('audio-source').addEventListener('change',()=>{$('audio-open-source').disabled=!$('audio-source').value || radioTransfer;});
 click('audio-open-source',()=>{
   const [kind,id]=$('audio-source').value.split(':');
@@ -1279,7 +1275,7 @@ click('reuse',reuseDialog);
 click('legacy',legacyDialog);
 click('notes',notesDialog);
 click('import-project',()=>$('project-file').click());
-click('save',()=>void (async()=>{if(await flushRadio())await save(true);})());
+click('save',()=>void saveWorkspace());
 click('export',()=>{
   showProgram();engine.pause();
   openProductionExport({ui,project,trackId:selectedTrack,engine,assets,dialog,close,pitchResult,
@@ -1379,7 +1375,7 @@ document.querySelector('.brand').addEventListener('click',event=>{
 });
 document.addEventListener('keydown',event=>{
   const key=event.key.toLowerCase(), command=event.metaKey || event.ctrlKey;
-  if(command&&key==='s'){event.preventDefault();document.activeElement?.blur();void save(true);return;}
+  if(command&&key==='s'){event.preventDefault();document.activeElement?.blur();void saveWorkspace();return;}
   if(event.target.closest('input,select,textarea,summary,dialog') || $('dialog').open)return;
   if(event.target.closest('button') && (!event.target.closest('.clip') || [' ','enter'].includes(key)))return;
   if(command&&key==='z'){event.preventDefault();restore(event.shiftKey);return;}
@@ -1409,3 +1405,5 @@ for (const item of await getPending()) {
 const projectId=new URL(location.href).searchParams.get('project');
 await Promise.allSettled([refreshAssets().catch(error=>note(error.message)),refreshProjects(),
   projectId && /^[a-zA-Z0-9_-]{1,100}$/.test(projectId) ? openProject(projectId,{initial:true}) : Promise.resolve()]);
+dockStarted=true;
+radio.activate(project.id);

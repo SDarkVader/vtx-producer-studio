@@ -254,6 +254,20 @@ body[data-rack] main .wrap{padding-block:7px 10px}
   body[data-embedded]:not([data-rack]){grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto auto auto minmax(0,1fr);grid-template-areas:'benches' 'transport' 'library' 'handoff' 'bench'}
   body[data-embedded] .gut{padding-left:max(7px,env(safe-area-inset-left,0px));padding-right:max(7px,env(safe-area-inset-right,0px))}
 }
+body[data-docked]{display:flex;flex-direction:column}
+body[data-docked] :is(.tabs,.top){flex:none}
+.dock-content{flex:1;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;scrollbar-color:#555b60 transparent}
+.dock-content:focus-visible{outline-offset:-2px}
+body[data-docked] main{min-width:0;overflow:visible}
+@media(min-width:681px){
+  .dock-content{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:'library handoff' 'bench bench';align-content:start}
+}
+@media(max-height:355px){
+  body[data-docked] .tabs button{min-height:34px}
+  body[data-docked] .tabs button svg{width:14px;height:14px}
+  body[data-docked] .top .wrap{padding-block:3px}
+  body[data-docked] .top .ib{width:32px;height:32px}
+}
 @media(min-width:1050px){#tracksWrap{max-width:1120px}}
 </style>
 <header class="top gut">
@@ -493,6 +507,7 @@ const classicQuery = new URLSearchParams(location.search);
 const CLASSIC_EMBED = location.protocol !== 'file:' && window.parent !== window && classicQuery.get('embedded') === '1';
 const CLASSIC_RACK = CLASSIC_EMBED && classicQuery.get('rack') === '1';
 const CLASSIC_WORKSPACE = CLASSIC_EMBED && !CLASSIC_RACK;
+const CLASSIC_DOCK = CLASSIC_WORKSPACE && classicQuery.get('dock') === '1';
 const requestedClassicProject = CLASSIC_EMBED ? classicQuery.get('project') : null;
 const CLASSIC_PROJECT = /^[a-zA-Z0-9_-]{1,90}$/.test(requestedClassicProject || '') ? requestedClassicProject : null;
 const CLASSIC_BAD_PROJECT = requestedClassicProject !== null && !CLASSIC_PROJECT;
@@ -502,6 +517,17 @@ if (CLASSIC_EMBED) {
   if (CLASSIC_RACK) document.body.dataset.rack = 'true';
   document.querySelector('.top').before(document.querySelector('.tabs'));
   $('cloudToolbar').after($('classicBridge'));
+  if (CLASSIC_DOCK) {
+    document.body.dataset.docked = 'true';
+    const tools = document.createElement('div');
+    tools.className = 'dock-content';
+    tools.tabIndex = 0;
+    tools.setAttribute('role', 'region');
+    tools.setAttribute('aria-label', 'Audio tools');
+    const bench = document.querySelector('main');
+    bench.before(tools);
+    tools.append($('cloudToolbar'), $('classicBridge'), bench);
+  }
 }
 const KEY = 'vtx-sound-studio-2' + CLASSIC_LOCAL_SUFFIX;
 let saved = {};
@@ -3751,7 +3777,7 @@ function showTab(id) {
   activeTab = id;
   if (CLASSIC_RACK) $('rackPanel').value = id;
   else { prefs.tab = id; persist(); }
-  if (CLASSIC_EMBED) document.querySelector('main').scrollTop = 0;
+  if (CLASSIC_EMBED) document.querySelector(CLASSIC_DOCK ? '.dock-content' : 'main').scrollTop = 0;
   else window.scrollTo(0, 0);
   if (id === 'takes') requestAnimationFrame(drawWave);
   if (id === 'tracks') { renderTracks(); } else { $('play').innerHTML = icon(player.paused ? 'play' : 'pause'); showNow(); }
