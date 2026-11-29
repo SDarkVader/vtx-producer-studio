@@ -1,4 +1,22 @@
+# Existing web prototype / Node artifacts
 dist/
 node_modules/
 .sites-runtime/
 media/
+
+# Python virtual environments & caches
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+build/
+eggs/
+.eggs/
+
+# Temporary screenshots & local runtime smoke outputs
+smoke_shots/
+tmp_screenshots/
+screenshots/
+*.tmp

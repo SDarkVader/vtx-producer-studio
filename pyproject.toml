@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "vtx-producer-studio"
+version = "2.0.0"
+description = "VTX Producer Studio — Pure Native Windows Audio, Radio & Video Editing Suite"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "PySide6>=6.7",
+    "numpy>=1.26",
+    "scipy>=1.13",
+    "sounddevice>=0.4.7",
+    "soundfile>=0.12",
+    "pillow>=10.4",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+vtx-studio = "vtx_studio.main:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["vtx_studio"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
