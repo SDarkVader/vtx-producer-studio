@@ -21,12 +21,13 @@ function assetFor(object) {
 }
 
 function byteRange(value, size) {
-  if (!value) return null;
+  if (!value) return {valid:true, range:null};
   const match = /^bytes=(\d*)-(\d*)$/.exec(value);
-  if (!match || (!match[1] && !match[2]) || !size) return false;
+  if (!match || (!match[1] && !match[2]) || !size) return {valid:false, range:null};
   const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
   const end = match[1] && match[2] ? Math.min(size - 1, Number(match[2])) : size - 1;
-  return Number.isSafeInteger(start) && start <= end ? {offset:start, length:end - start + 1} : false;
+  if (!Number.isSafeInteger(start) || start > end) return {valid:false, range:null};
+  return {valid:true, range:{offset:start, length:end - start + 1}};
 }
 
 async function readAsset(request, bucket, id) {
@@ -34,8 +35,9 @@ async function readAsset(request, bucket, id) {
   const object = await bucket.head(key);
   if (!object) return failure('Media file not found.', 404);
   const asset = assetFor(object);
-  const range = byteRange(request.headers.get('Range'), asset.size);
-  if (range === false) return new Response(null, {status:416, headers:{'Content-Range':'bytes */' + asset.size}});
+  const parsedRange = byteRange(request.headers.get('Range'), asset.size);
+  if (!parsedRange.valid) return new Response(null, {status:416, headers:{'Content-Range':'bytes */' + asset.size}});
+  const range = parsedRange.range;
   const headers = new Headers({'Content-Type':asset.type,'Accept-Ranges':'bytes','X-Content-Type-Options':'nosniff',
     'Content-Length':range?.length ?? asset.size,'Cache-Control':'private, no-cache','ETag':object.customMetadata?.dataEtag || object.httpEtag});
   if (asset.kind === 'document' || asset.type === 'image/svg+xml') {
@@ -85,7 +87,8 @@ async function uploadAsset(request, bucket, id) {
   if (!body) return failure('The file length did not match the upload.', 400);
   const object = await bucket.put(keyFor(id), body, {onlyIf:{etagDoesNotMatch:'*'}, ...options});
   const asset = object || await bucket.head(keyFor(id));
-  return asset ? json({asset:assetFor(asset)}, object ? 201 : 200) : failure('Retry this upload.', 409);
+  if (!asset) return failure('Retry this upload.', 409);
+  return json({asset:assetFor(asset)}, object ? 201 : 200);
 }
 
 function matchingAsset(object, options, size) {
@@ -93,63 +96,38 @@ function matchingAsset(object, options, size) {
     object.customMetadata?.name === options.customMetadata.name;
 }
 
-async function multipartAsset(request, bucket, id, token, action) {
-  const key = keyFor(id);
-  const sessionKey = 'upload-sessions/' + id + '/' + token;
-  const dataKey = 'upload-media/' + id + '/' + token;
-  const current = await bucket.head(key);
-  const session = await bucket.head(sessionKey);
-  if (!action && request.method === 'PUT') {
-    const size = Number(request.headers.get('X-Asset-Size'));
-    if (!Number.isSafeInteger(size) || size <= 0) return failure('Select a non-empty media file.', 400);
-    if (size > multipartLimit) return failure('Choose a file up to 2 GiB or create a smaller proxy.', 413);
-    const options = assetOptions(request, id);
-    if (options instanceof Response) return options;
-    if (current) return matchingAsset(current, options, size) ? json({asset:assetFor(current)}) : failure('A file already uses this address.', 409);
-    if (session) {
-      return Number(session.customMetadata?.size) === size ? json({partSize}) : failure('Restart the upload for this file.', 409);
-    }
-    const upload = await bucket.createMultipartUpload(dataKey, {httpMetadata:options.httpMetadata});
-    let reserved;
-    try {
-      reserved = await bucket.put(sessionKey, '', {onlyIf:{etagDoesNotMatch:'*'},...options,
-        customMetadata:{...options.customMetadata,size:String(size),uploadId:upload.uploadId}});
-    } finally {
-      if (!reserved) await upload.abort().catch(() => {});
-    }
-    return json({partSize}, reserved ? 201 : 200);
+async function beginMultipart({request,bucket,id,current,session,sessionKey,dataKey}) {
+  const size = Number(request.headers.get('X-Asset-Size'));
+  if (!Number.isSafeInteger(size) || size <= 0) return failure('Select a non-empty media file.', 400);
+  if (size > multipartLimit) return failure('Choose a file up to 2 GiB or create a smaller proxy.', 413);
+  const options = assetOptions(request, id);
+  if (options instanceof Response) return options;
+  if (current) return matchingAsset(current, options, size) ? json({asset:assetFor(current)}) : failure('A file already uses this address.', 409);
+  if (session) return Number(session.customMetadata?.size) === size ? json({partSize}) : failure('Restart the upload for this file.', 409);
+  const upload = await bucket.createMultipartUpload(dataKey, {httpMetadata:options.httpMetadata});
+  let reserved;
+  try {
+    reserved = await bucket.put(sessionKey, '', {onlyIf:{etagDoesNotMatch:'*'},...options,
+      customMetadata:{...options.customMetadata,size:String(size),uploadId:upload.uploadId}});
+  } finally {
+    if (!reserved) await upload.abort().catch(() => {});
   }
+  return json({partSize}, reserved ? 201 : 200);
+}
 
-  if (action === 'complete' && request.method === 'PUT') {
-    // Another request may have committed and removed the session between the two reads.
-    const existing = current || (!session && await bucket.head(key));
-    if (existing?.customMetadata?.dataKey === dataKey) return json({asset:assetFor(existing)});
-  }
-  if (!session) {
-    if (!action && request.method === 'DELETE') return new Response(null, {status:204});
-    return failure('This upload expired. Start the file upload again.', 404);
-  }
-  const {size:storedSize,uploadId,...customMetadata} = session.customMetadata;
-  const size = Number(storedSize);
-  const upload = bucket.resumeMultipartUpload(dataKey, uploadId);
-  if (!action && request.method === 'DELETE') {
-    // Never remove media already published by a concurrent completion.
-    await upload.abort().catch(() => {});
-    await bucket.delete(sessionKey);
-    return new Response(null, {status:204});
-  }
-  if (request.method !== 'PUT') return failure('Method not allowed.', 405);
+async function putMultipartPart(request, upload, action, size) {
   const count = Math.ceil(size / partSize);
-  if (action !== 'complete') {
-    const index = Number(action);
-    if (!Number.isSafeInteger(index) || index < 1 || index > count) return failure('Invalid upload part.', 400);
-    const expected = Math.min(partSize, size - (index - 1) * partSize);
-    const body = await uploadBody(request, expected);
-    if (!body) return failure('The upload part has an unexpected size.', 400);
-    return json({part:await upload.uploadPart(index,body)});
-  }
+  const index = Number(action);
+  if (!Number.isSafeInteger(index) || index < 1 || index > count) return failure('Invalid upload part.', 400);
+  const expected = Math.min(partSize, size - (index - 1) * partSize);
+  const body = await uploadBody(request, expected);
+  if (!body) return failure('The upload part has an unexpected size.', 400);
+  return json({part:await upload.uploadPart(index,body)});
+}
 
+async function finishMultipart({request,bucket,current,session,key,sessionKey,dataKey,upload,size,storedSize,customMetadata}) {
   if (current) return failure('A file already uses this address.', 409);
+  const count = Math.ceil(size / partSize);
   let parts;
   try {
     const raw = await request.text();
@@ -174,6 +152,36 @@ async function multipartAsset(request, bucket, id, token, action) {
     return failure('A file already uses this address.', 409);
   }
   return json({asset:assetFor(result)}, published ? 201 : 200);
+}
+
+async function multipartAsset(request, bucket, id, token, action) {
+  const key = keyFor(id);
+  const sessionKey = 'upload-sessions/' + id + '/' + token;
+  const dataKey = 'upload-media/' + id + '/' + token;
+  const current = await bucket.head(key);
+  const session = await bucket.head(sessionKey);
+  if (!action && request.method === 'PUT') return beginMultipart({request,bucket,id,current,session,sessionKey,dataKey});
+  if (action === 'complete' && request.method === 'PUT') {
+    // Another request may have committed and removed the session between the two reads.
+    const existing = current || (!session && await bucket.head(key));
+    if (existing?.customMetadata?.dataKey === dataKey) return json({asset:assetFor(existing)});
+  }
+  if (!session) {
+    if (!action && request.method === 'DELETE') return new Response(null, {status:204});
+    return failure('This upload expired. Start the file upload again.', 404);
+  }
+  const {size:storedSize,uploadId,...customMetadata} = session.customMetadata;
+  const size = Number(storedSize);
+  const upload = bucket.resumeMultipartUpload(dataKey, uploadId);
+  if (!action && request.method === 'DELETE') {
+    // Never remove media already published by a concurrent completion.
+    await upload.abort().catch(() => {});
+    await bucket.delete(sessionKey);
+    return new Response(null, {status:204});
+  }
+  if (request.method !== 'PUT') return failure('Method not allowed.', 405);
+  if (action !== 'complete') return putMultipartPart(request,upload,action,size);
+  return finishMultipart({request,bucket,current,session,key,sessionKey,dataKey,upload,size,storedSize,customMetadata});
 }
 
 function projectFor(row) {
@@ -206,47 +214,55 @@ async function projects(request, db, id) {
   return json({project:{id,version:version + 1,data:input.data,updatedAt:now}});
 }
 
+function sitePage(request,path) {
+  const page = path === '/classic' ? '/classic.html' : path;
+  const content = Object.hasOwn(files, page) ? files[page] : null;
+  if (content === null) return new Response('Page not found', {status:404});
+  const ext = page === '/' ? 'html' : page.split('.').at(-1);
+  return new Response(request.method === 'HEAD' ? null : content, {headers:{
+    'Content-Type':(types[ext] ?? 'text/plain') + '; charset=utf-8','X-Content-Type-Options':'nosniff',
+    'Cache-Control':'private, no-cache','Referrer-Policy':'same-origin'}});
+}
+
+async function listAssets(bucket) {
+  const assets = [];
+  let cursor;
+  do {
+    const page = await bucket.list({prefix:'library/',limit:250,cursor,include:['customMetadata','httpMetadata']});
+    assets.push(...page.objects.map(assetFor));
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor && assets.length < 3000);
+  return json({assets});
+}
+
+async function apiRoute(request,env,url) {
+  const path=url.pathname;
+  // Browser writes must originate from this Site; service imports use dispatch.
+  const origin = request.headers.get('Origin');
+  if (['PUT','DELETE'].includes(request.method) && ((origin && origin !== url.origin) || request.headers.get('Sec-Fetch-Site') === 'cross-site')) {
+    return failure('Open the Studio to save changes.',403);
+  }
+  if (path === '/api/assets' && request.method === 'GET') return listAssets(env.BUCKET);
+  const multipart = /^\/api\/assets\/([\w-]+)\/multipart\/([\w-]+)(?:\/(complete|\d+))?$/.exec(path);
+  if (multipart && keyPattern.test(multipart[1]) && keyPattern.test(multipart[2])) {
+    return multipartAsset(request, env.BUCKET, ...multipart.slice(1));
+  }
+  const asset = /^\/api\/assets\/([\w-]+)$/.exec(path);
+  if (asset && keyPattern.test(asset[1])) {
+    if (request.method === 'PUT') return uploadAsset(request, env.BUCKET, asset[1]);
+    if (request.method === 'GET' || request.method === 'HEAD') return readAsset(request, env.BUCKET, asset[1]);
+  }
+  const project = /^\/api\/projects(?:\/([\w-]+))?$/.exec(path);
+  if (project && (!project[1] || keyPattern.test(project[1]))) return projects(request, env.DB, project[1]);
+  return failure('Route not found.',404);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url), path = url.pathname;
     try {
-      if (!path.startsWith('/api/')) {
-        const page = path === '/classic' ? '/classic.html' : path;
-        const content = Object.hasOwn(files, page) ? files[page] : null;
-        if (content === null) return new Response('Page not found', {status:404});
-        const ext = page === '/' ? 'html' : page.split('.').at(-1);
-        return new Response(request.method === 'HEAD' ? null : content, {headers:{
-          'Content-Type':(types[ext] ?? 'text/plain') + '; charset=utf-8','X-Content-Type-Options':'nosniff',
-          'Cache-Control':'private, no-cache','Referrer-Policy':'same-origin'}});
-      }
-      // This Studio is owner-only at Sites dispatch. A service import uses the
-      // dispatch bearer; browser writes must also originate from this Site.
-      const origin = request.headers.get('Origin');
-      if (['PUT','DELETE'].includes(request.method) && ((origin && origin !== url.origin) || request.headers.get('Sec-Fetch-Site') === 'cross-site')) {
-        return failure('Open the Studio to save changes.',403);
-      }
-      if (path === '/api/assets' && request.method === 'GET') {
-        const assets = [];
-        let cursor;
-        do {
-          const page = await env.BUCKET.list({prefix:'library/',limit:250,cursor,include:['customMetadata','httpMetadata']});
-          assets.push(...page.objects.map(assetFor));
-          cursor = page.truncated ? page.cursor : undefined;
-        } while (cursor && assets.length < 3000);
-        return json({assets});
-      }
-      const multipart = /^\/api\/assets\/([\w-]+)\/multipart\/([\w-]+)(?:\/(complete|\d+))?$/.exec(path);
-      if (multipart && keyPattern.test(multipart[1]) && keyPattern.test(multipart[2])) {
-        return await multipartAsset(request, env.BUCKET, ...multipart.slice(1));
-      }
-      const asset = /^\/api\/assets\/([\w-]+)$/.exec(path);
-      if (asset && keyPattern.test(asset[1])) {
-        if (request.method === 'PUT') return await uploadAsset(request, env.BUCKET, asset[1]);
-        if (request.method === 'GET' || request.method === 'HEAD') return await readAsset(request, env.BUCKET, asset[1]);
-      }
-      const project = /^\/api\/projects(?:\/([\w-]+))?$/.exec(path);
-      if (project && (!project[1] || keyPattern.test(project[1]))) return await projects(request, env.DB, project[1]);
-      return failure('Route not found.',404);
+      if (!path.startsWith('/api/')) return sitePage(request,path);
+      return await apiRoute(request,env,url);
     } catch (error) {
       console.error('Studio request failed', path, error?.message);
       return failure('Studio storage is temporarily unavailable. Try again in a moment.',503);

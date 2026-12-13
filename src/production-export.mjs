@@ -21,7 +21,7 @@ const modes = [
 ];
 
 function safeBase(value) {
-  const base = String(value || '').trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '-')
+  const base = String(value || '').trim().replace(/[\s\S]/g, c => c.charCodeAt(0) < 32 ? '-' : c).replace(/[<>:"/\\|?*]/g, '-')
     .slice(0, 110).replace(/[. ]+$/, '') || 'VTX export';
   return /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(base) ? '_' + base : base;
 }
@@ -75,9 +75,11 @@ export function openProductionExport({
   }));
   const stemTracks = tracks.filter(track => soundTracks.has(track.id));
   const hasPitch = Array.isArray(pitchResult?.frames) && Array.isArray(pitchResult?.notes);
-  const output = select(modes.filter(([key]) => key !== 'pitch' || hasPitch),
-    picture ? 'video' : stemTracks.length ? 'wav' : 'project');
-  const resolution = select([['540', '540p proxy · 854×480'], ['720', 'HD · 1280×720'], ['1080', 'Full HD · 1920×1080']], '720');
+  let initialOutput = 'project';
+  if (picture) initialOutput = 'video';
+  else if (stemTracks.length) initialOutput = 'wav';
+  const output = select(modes.filter(([key]) => key !== 'pitch' || hasPitch), initialOutput);
+  const resolution = select([['540', '480p proxy · 854×480'], ['720', 'HD · 1280×720'], ['1080', 'Full HD · 1920×1080']], '720');
   const frameRate = select([['24', '24 fps'], ['25', '25 fps'], ['30', '30 fps'], ['60', '60 fps']], '30');
   const format = select([['auto', 'Auto · MP4 preferred'], ['mp4', 'MP4'], ['webm', 'WebM']], 'auto');
   const channel = select([['', 'Full stereo mix'], ...stemTracks.map(track => [track.id,
@@ -181,8 +183,9 @@ export function openProductionExport({
       if (media) void renderMedia(key);
       else exportFile(key);
     }, { primary: true });
-    const unavailable = key === 'video' && !picture ? 'Add a picture clip to render video.' :
-      key === 'wav' && !stemTracks.length ? 'Add an audio clip or a video with source sound.' : '';
+    let unavailable = '';
+    if (key === 'video' && !picture) unavailable = 'Add a picture clip to render video.';
+    else if (key === 'wav' && !stemTracks.length) unavailable = 'Add an audio clip or a video with source sound.';
     primary.disabled = !!unavailable;
     wrapper.replaceChildren(...fileFields(key), status, row(primary, button('Close', close)));
     report(message || unavailable);
@@ -213,8 +216,9 @@ export function openProductionExport({
       report(key === 'video' ? 'Rendering video in real time. Keep this window visible.' : 'Rendering 48 kHz stereo WAV.');
       const blob = key === 'video' ? await engine.exportVideo(options) : await engine.exportWave(options);
       if (!blob?.size) throw new Error('The renderer did not produce a file.');
-      const suffix = key === 'wav' ? '.wav' :
-        (blob.type.startsWith('video/mp4') || !blob.type && options.format === 'mp4') ? '.mp4' : '.webm';
+      let suffix = '.webm';
+      if (key === 'wav') suffix = '.wav';
+      else if (blob.type.startsWith('video/mp4') || !blob.type && options.format === 'mp4') suffix = '.mp4';
       const stem = key === 'wav' && requestedName === safeBase(project.name) ? trackById.get(options.trackId) : null;
       const name = fileName(stem ? requestedName + ' - ' + stem.name : requestedName, suffix);
       const download = button('Download file', () => downloadBlob(blob, name), { primary: true });

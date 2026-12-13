@@ -22,6 +22,11 @@ const bearingRoot = process.env.VTX_BEARING_PACK_DIR ||
   join(tmpdir(), "vtx-bearing-drive", "unpacked", "Bearing_Production_Pack");
 const storage = new Map();
 const multipartUploads = new Map();
+function compareText(a, b) {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
 
 for (const asset of bearingAssets) {
   const file = join(bearingRoot, bearingPackPaths[asset.id]);
@@ -60,7 +65,7 @@ function store(key, bytes, { httpMetadata, customMetadata }) {
 
 const bucket = {
   async list({ prefix, limit, cursor }) {
-    const keys = [...storage.keys()].filter((key) => key.startsWith(prefix)).sort();
+    const keys = [...storage.keys()].filter((key) => key.startsWith(prefix)).sort(compareText);
     const offset = Number(cursor || 0);
     const next = offset + limit;
     return {
@@ -182,5 +187,5 @@ const server = createServer(async (incoming, outgoing) => {
 
 server.listen(port, host, () => {
   console.log(`Studio preview at http://${host}:${port} with ${storage.size} Bearing fixtures.`);
-  console.log("Preview edits and uploads last until this server stops.");
+  console.log("Standalone projects and media are stored in your browser profile.");
 });

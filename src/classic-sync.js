@@ -5,7 +5,8 @@
 
   const QUEUE = 'vtx-classic-cloud-1';
   const META = QUEUE + CLASSIC_LOCAL_SUFFIX;
-  const PROJECT = CLASSIC_BAD_PROJECT ? null : '/api/projects/classic' + (CLASSIC_PROJECT ? '_' + CLASSIC_PROJECT : '');
+  const projectPath = '/api/projects/classic' + (CLASSIC_PROJECT ? '_' + CLASSIC_PROJECT : '');
+  const PROJECT = CLASSIC_BAD_PROJECT ? null : projectPath;
   const DEVICE_PREFS = ['tab', 'musicView', 'haptics', 'clicks', 'wake', 'fine', 'keepSongs', 'keepTakes'];
   const GROUPS = { song: 'classic-songs', take: 'classic-takes' };
   const MIME = {
@@ -56,8 +57,14 @@
     }
   }
 
+  function compareText(a, b) {
+    if (a < b) return -1;
+    if (a > b) return 1;
+    return 0;
+  }
+
   function linkData() {
-    return { song: [...links.song].sort(), take: [...links.take].sort() };
+    return { song: [...links.song].sort(compareText), take: [...links.take].sort(compareText) };
   }
 
   function usedTakeNames(state) {
@@ -82,7 +89,7 @@
     return {
       studio: { ...state, prefs: settings },
       savePoints: savePoints(),
-      removedTakes: [...removed].sort(),
+      removedTakes: [...removed].sort(compareText),
       links: linkData(),
       takeNames,
     };
@@ -90,8 +97,11 @@
 
   function renderStatus() {
     status.textContent = `${projectStatus}. ${mediaStatus}.`;
-    $('cloudSummary').textContent = conflict ? 'Choose a version' : pendingIds.size ? `${pendingIds.size} pending` :
-      projectStatus === 'Saved' && mediaStatus.startsWith('Ready') ? 'Synced' : 'Sync status';
+    let summary = 'Sync status';
+    if (conflict) summary = 'Choose a version';
+    else if (pendingIds.size) summary = `${pendingIds.size} pending`;
+    else if (projectStatus === 'Saved' && mediaStatus.startsWith('Ready')) summary = 'Synced';
+    $('cloudSummary').textContent = summary;
     $('cloudConflict').hidden = !conflict;
     if (CLASSIC_RACK) $('rackMediaStatus').textContent = projectStatus === 'Saved' ? mediaStatus : `${projectStatus}. ${mediaStatus}.`;
   }
@@ -101,7 +111,9 @@
     const response = await fetch(path, { cache: 'no-store', ...options });
     const body = await response.json().catch(() => null);
     if (!response.ok || !body) {
-      const detail = typeof body?.error === 'string' ? body.error : typeof body?.message === 'string' ? body.message : '';
+      let detail = '';
+      if (typeof body?.error === 'string') detail = body.error;
+      else if (typeof body?.message === 'string') detail = body.message;
       const error = new Error(detail || `Request failed (${response.status})`);
       error.status = response.status;
       throw error;
@@ -265,7 +277,7 @@
     };
   }
 
-  function updateCatalog() {
+  function catalogEntries() {
     const songFiles = [], takeFiles = [], shared = [];
     const autoTakes = CLASSIC_WORKSPACE ? [...projectMedia].map(id => assets.get(id)).filter(isAudioAsset) : [];
     if (autoTakes.length) reserveTakeNames(autoTakes);
@@ -278,6 +290,11 @@
       }
       if (CLASSIC_EMBED || (asset.group !== GROUPS.song && asset.group !== GROUPS.take)) shared.push(asset);
     }
+    return { songFiles, takeFiles, shared };
+  }
+
+  function updateCatalog() {
+    const { songFiles, takeFiles, shared } = catalogEntries();
     const existingSongs = new Set(songs.map(({ file }) => `${file.name}|${file.size}`));
     const newSongs = songFiles.filter(file => !existingSongs.has(`${file.name}|${file.size}`));
     const newTakes = takeFiles.filter(file => !takes.has(file.name));
@@ -320,46 +337,51 @@
   async function flushMedia() {
     if (!await catalogReady) return;
     if (uploading) return uploading;
-    uploading = (async () => {
-      const fromDisk = await queue('readonly', store => store.getAll()).catch(() => []);
-      for (const entry of fromDisk) {
-        if ((entry.projectId ?? null) === CLASSIC_PROJECT && !inMemory.has(entry.id)) inMemory.set(entry.id, entry);
-      }
-      const failed = new Set();
-      let failedMessage = '';
-      for (const [id, entry] of inMemory) {
-        if (failed.has(id)) continue;
-        pendingIds.add(id);
-        mediaStatus = `Saving ${entry.name}`;
-        renderStatus();
-        try {
-          if (!assets.has(id)) {
-            const headers = {
-              'Content-Type': entry.type,
-              'X-Asset-Name': encodeURIComponent(entry.name),
-              'X-Asset-Group': GROUPS[entry.kind],
-            };
-            const duration = entry.kind === 'take' ? takes.get(entry.name)?.seconds : null;
-            if (Number.isFinite(duration)) headers['X-Asset-Duration'] = String(duration);
-            const { asset } = entry.file.size > 32 * 1024 * 1024
-              ? await (await import('/upload.mjs')).uploadMedia(id,entry.file,{name:entry.name,type:entry.type,group:GROUPS[entry.kind],duration})
-              : await request('/api/assets/' + encodeURIComponent(id), { method: 'PUT', headers, body: entry.file });
-            if (!asset || asset.id !== id) throw new Error('Missing saved media');
-            assets.set(id, asset);
-            post('vtx-classic:catalog', { assetIds: [id], added: true });
-          }
-          await queue('readwrite', store => store.delete(id)).catch(() => {});
-          inMemory.delete(id);
-          pendingIds.delete(id);
-        } catch (error) {
-          failed.add(id);
-          failedMessage = error.status === 413 ? `${entry.name} exceeds the upload size limit` : `Could not sync ${entry.name}`;
-        }
-      }
-      const count = updateCatalog();
-      mediaStatus = failed.size ? `${failedMessage} · ${pendingIds.size} waiting` : `Ready · ${count} cloud audio files`;
-    })().finally(() => { uploading = null; renderStatus(); });
+    uploading = drainMediaQueue().finally(() => { uploading = null; renderStatus(); });
     return uploading;
+  }
+
+  async function saveQueuedAsset(id, entry) {
+    if (!assets.has(id)) {
+      const headers = {
+        'Content-Type': entry.type,
+        'X-Asset-Name': encodeURIComponent(entry.name),
+        'X-Asset-Group': GROUPS[entry.kind],
+      };
+      const duration = entry.kind === 'take' ? takes.get(entry.name)?.seconds : null;
+      if (Number.isFinite(duration)) headers['X-Asset-Duration'] = String(duration);
+      const { asset } = entry.file.size > 32 * 1024 * 1024
+        ? await (await import('./upload.mjs')).uploadMedia(id,entry.file,{name:entry.name,type:entry.type,group:GROUPS[entry.kind],duration})
+        : await request('/api/assets/' + encodeURIComponent(id), { method: 'PUT', headers, body: entry.file });
+      if (!asset || asset.id !== id) throw new Error('Missing saved media');
+      assets.set(id, asset);
+      post('vtx-classic:catalog', { assetIds: [id], added: true });
+    }
+    await queue('readwrite', store => store.delete(id)).catch(() => {});
+    inMemory.delete(id);
+    pendingIds.delete(id);
+  }
+
+  async function drainMediaQueue() {
+    const fromDisk = await queue('readonly', store => store.getAll()).catch(() => []);
+    for (const entry of fromDisk) {
+      if ((entry.projectId ?? null) === CLASSIC_PROJECT && !inMemory.has(entry.id)) inMemory.set(entry.id, entry);
+    }
+    const failed = new Set();
+    let failedMessage = '';
+    for (const [id, entry] of inMemory) {
+      if (failed.has(id)) continue;
+      pendingIds.add(id);
+      mediaStatus = `Saving ${entry.name}`;
+      renderStatus();
+      try { await saveQueuedAsset(id, entry); }
+      catch (error) {
+        failed.add(id);
+        failedMessage = error.status === 413 ? `${entry.name} exceeds the upload size limit` : `Could not sync ${entry.name}`;
+      }
+    }
+    const count = updateCatalog();
+    mediaStatus = failed.size ? `${failedMessage} · ${pendingIds.size} waiting` : `Ready · ${count} cloud audio files`;
   }
 
   async function addShared(kind) {
@@ -401,7 +423,11 @@
       const extAt = asset.name.lastIndexOf('.');
       const base = extAt > 0 ? asset.name.slice(0, extAt) : asset.name;
       const ext = extAt > 0 ? asset.name.slice(extAt) : '';
-      for (let n = 2; takeSourceMismatch(used.get(name), asset); n++) name = `${base} (${n})${ext}`;
+      let n = 2;
+      while (takeSourceMismatch(used.get(name), asset)) {
+        name = `${base} (${n})${ext}`;
+        n++;
+      }
       if (name !== asset.name) takeNames[asset.id] = name;
       used.set(name, { assetId: asset.id });
     }
@@ -415,20 +441,29 @@
     updateCatalog();
   }
 
+  function selectImportedMedia(ready, kind) {
+    if (ready.length !== 1) return;
+    const asset = ready[0];
+    if (kind === 'take') {
+      const name = takeNames[asset.id] || asset.name;
+      if (takes.has(name)) openEditor(name);
+    } else if (kind === 'song') {
+      const index = songs.findIndex(({ file }) => file.assetId === asset.id || !takeSourceMismatch(file, asset) && file.name === asset.name);
+      if (index >= 0) select(index, false, false, false);
+    }
+  }
+
   async function importFromFilm(assetIds, mode) {
     if (!['songs', 'takes', 'stems'].includes(mode) || !Array.isArray(assetIds)) throw new Error('Choose a media import mode.');
     const kind = mode === 'songs' ? 'song' : 'take';
     const { ready, missing } = await resolveFilmAssets(assetIds, kind);
     linkFilmAssets(ready, kind);
-    showTab(mode === 'stems' ? 'tracks' : kind === 'song' ? 'music' : 'takes');
+    let tab = kind === 'song' ? 'music' : 'takes';
+    if (mode === 'stems') tab = 'tracks';
+    showTab(tab);
     if (mode === 'stems') await importFiles(ready.map(asset => remoteFile(asset, takeNames[asset.id] || asset.name)), { stems: true });
     else {
-      if (ready.length === 1 && kind === 'take' && takes.has(takeNames[ready[0].id] || ready[0].name)) {
-        void openEditor(takeNames[ready[0].id] || ready[0].name);
-      } else if (ready.length === 1 && kind === 'song') {
-        const index = songs.findIndex(({ file }) => file.assetId === ready[0].id || !takeSourceMismatch(file, ready[0]) && file.name === ready[0].name);
-        if (index >= 0) select(index, false, false, false);
-      }
+      selectImportedMedia(ready, kind);
       say(ready.length === 1 ? `Added ${ready[0].name}.` : `Added ${ready.length} audio files.`);
     }
     observe(collect());
@@ -449,6 +484,50 @@
     return typeof id === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(id) ? id : undefined;
   }
 
+  function createFilmTrack(source, name, sourceId) {
+    const track = newTrackQuiet(name || `Track ${arr.tracks.length + 1}`);
+    track.sourceTrackId = sourceId;
+    Object.assign(mixState.strips[track.id], {
+      fader: clamp(numeric(source.gain), -80, 24), pan: clamp(numeric(source.pan), -1, 1),
+      mute: Boolean(source.muted), solo: Boolean(source.solo),
+    });
+    return track;
+  }
+
+  function createFilmClip(clip, clipId, byId) {
+    const duration = numeric(clip.duration);
+    const rate = Math.max(0.25, numeric(clip.rate, 1));
+    const take = takeNames[clip.assetId] || byId.get(clip.assetId).name;
+    return {
+      id: uid(), take, sourceClipId: clipId,
+      start: Math.max(0, numeric(clip.start)), offset: Math.max(0, numeric(clip.offset)),
+      dur: duration, gain: clamp(numeric(clip.gain), -48, 24), pan: clamp(numeric(clip.pan), -1, 1),
+      fadeIn: clamp(numeric(clip.fadeIn), 0, duration) * 1000,
+      fadeOut: clamp(numeric(clip.fadeOut), 0, duration) * 1000,
+      semi: clamp(12 * Math.log2(rate), -24, 24), rev: Boolean(clip.reverse), mute: Boolean(clip.muted),
+    };
+  }
+
+  function appendFilmSource(source, byId, linkedClips, state) {
+    const name = typeof source.name === 'string' ? source.name.trim().slice(0, 30) : '';
+    const sourceId = transferId(source.sourceTrackId || source.id);
+    const nativeId = transferId(source.nativeTrackId);
+    let track = nativeId && trackOf(nativeId) || sourceId && arr.tracks.find(item => item.sourceTrackId === sourceId);
+    for (const clip of source.clips) {
+      const clipId = transferId(clip.sourceClipId || clip.id);
+      const nativeClipId = transferId(clip.nativeClipId);
+      const existing = nativeClipId && clipOf(nativeClipId) || clipId && linkedClips.get(clipId);
+      if (existing) { state.selected ||= existing; continue; }
+      if (!state.added) checkpoint();
+      if (!track) track = createFilmTrack(source, name, sourceId);
+      const placed = createFilmClip(clip, clipId, byId);
+      track.clips.push(placed);
+      if (clipId) linkedClips.set(clipId, { track, clip: placed });
+      state.selected ||= { track, clip: placed };
+      state.added++;
+    }
+  }
+
   async function importFilmSequence(tracks, mode) {
     if (mode !== 'append' || !Array.isArray(tracks)) throw new Error('Choose audio tracks to add to Classic.');
     const sources = tracks.slice(0, 100).filter(track => Array.isArray(track?.clips)).map(track => ({
@@ -466,49 +545,11 @@
 
     linkFilmAssets(ready, 'take');
     arrPause();
-    let selected, added = 0;
+    const state = { selected: null, added: 0 };
     const linkedClips = new Map(arr.tracks.flatMap(track =>
       track.clips.filter(clip => clip.sourceClipId).map(clip => [clip.sourceClipId, { track, clip }])));
-    function startEdit() { if (!added) checkpoint(); }
-    for (const source of incoming) {
-      const name = typeof source.name === 'string' ? source.name.trim().slice(0, 30) : '';
-      const sourceId = transferId(source.sourceTrackId || source.id);
-      const nativeId = transferId(source.nativeTrackId);
-      let track = nativeId && trackOf(nativeId) || sourceId && arr.tracks.find(item => item.sourceTrackId === sourceId);
-      for (const clip of source.clips) {
-        const clipId = transferId(clip.sourceClipId || clip.id);
-        const nativeClipId = transferId(clip.nativeClipId);
-        const existing = nativeClipId && clipOf(nativeClipId) || clipId && linkedClips.get(clipId);
-        if (existing) {
-          selected ||= existing;
-          continue;
-        }
-        startEdit();
-        if (!track) {
-          track = newTrackQuiet(name || `Track ${arr.tracks.length + 1}`);
-          track.sourceTrackId = sourceId;
-          Object.assign(mixState.strips[track.id], {
-            fader: clamp(numeric(source.gain), -80, 24), pan: clamp(numeric(source.pan), -1, 1),
-            mute: Boolean(source.muted), solo: Boolean(source.solo),
-          });
-        }
-        const duration = numeric(clip.duration);
-        const rate = Math.max(0.25, numeric(clip.rate, 1));
-        const take = takeNames[clip.assetId] || byId.get(clip.assetId).name;
-        const placed = {
-          id: uid(), take, sourceClipId: clipId,
-          start: Math.max(0, numeric(clip.start)), offset: Math.max(0, numeric(clip.offset)),
-          dur: duration, gain: clamp(numeric(clip.gain), -48, 24), pan: clamp(numeric(clip.pan), -1, 1),
-          fadeIn: clamp(numeric(clip.fadeIn), 0, duration) * 1000,
-          fadeOut: clamp(numeric(clip.fadeOut), 0, duration) * 1000,
-          semi: clamp(12 * Math.log2(rate), -24, 24), rev: Boolean(clip.reverse), mute: Boolean(clip.muted),
-        };
-        track.clips.push(placed);
-        if (clipId) linkedClips.set(clipId, { track, clip: placed });
-        selected ||= { track, clip: placed };
-        added++;
-      }
-    }
+    for (const source of incoming) appendFilmSource(source, byId, linkedClips, state);
+    const { selected, added } = state;
     sel.track = selected.track.id;
     sel.clip = selected.clip.id;
     TR.view = 'clip';
@@ -516,7 +557,8 @@
     remix();
     changed();
     showTab('tracks');
-    say(added ? `Added ${added} audio clip${added === 1 ? '' : 's'} from Video.` : 'Opened the linked audio clip.');
+    const clipLabel = added === 1 ? 'clip' : 'clips';
+    say(added ? `Added ${added} audio ${clipLabel} from Video.` : 'Opened the linked audio clip.');
     observe(collect());
     await flushProject();
     return { assetIds: ready.map(asset => asset.id), missing, trackCount: incoming.length, clipCount: added, linkedCount: clipCount - added };
@@ -569,9 +611,10 @@
 
   async function selectedForFilm() {
     await catalogReady;
-    const file = activeTab === 'music' ? songs[current]?.file
-      : activeTab === 'takes' ? takes.get(editor.name)?.file
-      : activeTab === 'tracks' ? takes.get(clipOf(sel.clip)?.clip.take)?.file : null;
+    let file = null;
+    if (activeTab === 'music') file = songs[current]?.file;
+    else if (activeTab === 'takes') file = takes.get(editor.name)?.file;
+    else if (activeTab === 'tracks') file = takes.get(clipOf(sel.clip)?.clip.take)?.file;
     if (!file) throw new Error('Select a clip in Tracks, open a take, or play a song first.');
     const assetId = file.assetId || await stageMedia(activeTab === 'music' ? 'song' : 'take', file);
     await flushMedia();
@@ -599,7 +642,7 @@
   }
 
   async function storeRenderedAsset(name, wav, duration, group, assetId = 'sound-' + crypto.randomUUID()) {
-    const { asset } = await (await import('/upload.mjs')).uploadMedia(assetId, wav,
+    const { asset } = await (await import('./upload.mjs')).uploadMedia(assetId, wav,
       { type: 'audio/wav', name, group, duration });
     if (!isAudioAsset(asset)) throw new Error('The studio did not save the rendered WAV.');
     assets.set(asset.id, asset);
@@ -630,14 +673,19 @@
   async function acceptCommand(command) {
     const { type, mode, requestId } = command;
     if (completedCommands.has(requestId)) { post('vtx-classic:result', completedCommands.get(requestId)); return; }
-    const resultMode = type === 'vtx-classic:arrangement' ? 'arrangement' : type === 'vtx-classic:mix' ? 'mix' : mode;
+    let resultMode = mode;
+    if (type === 'vtx-classic:arrangement') resultMode = 'arrangement';
+    else if (type === 'vtx-classic:mix') resultMode = 'mix';
     let response;
     try {
-      const result = type === 'vtx-classic:save' ? await saveAudioProject()
-        : type === 'vtx-classic:import' ? await importFromFilm(command.assetIds, mode)
-        : type === 'vtx-classic:sequence' ? await importFilmSequence(command.tracks, mode)
-        : type === 'vtx-classic:mix' ? await mixForFilm()
-        : await arrangementForFilm();
+      let result;
+      switch (type) {
+        case 'vtx-classic:save': result = await saveAudioProject(); break;
+        case 'vtx-classic:import': result = await importFromFilm(command.assetIds, mode); break;
+        case 'vtx-classic:sequence': result = await importFilmSequence(command.tracks, mode); break;
+        case 'vtx-classic:mix': result = await mixForFilm(); break;
+        default: result = await arrangementForFilm();
+      }
       response = { requestId, mode: resultMode, ok: true, ...result };
       completedCommands.set(requestId, response);
       if (completedCommands.size > 20) completedCommands.delete(completedCommands.keys().next().value);
@@ -677,7 +725,7 @@
       if (pruned) { renderTakes(); renderTracks(); renderParts(); renderScene(); }
     }
     if ([...incoming].some(id => !assets.has(id))) {
-      void catalogReady.then(() => { if (!reloading) void loadCatalog(); });
+      catalogReady.then(() => { if (!reloading) loadCatalog(); });
     } else updateCatalog();
   }
 
@@ -715,7 +763,7 @@
         return;
       }
       if (message.type === 'vtx-classic:ping') {
-        void catalogReady.then(announceReady);
+        catalogReady.then(announceReady);
         return;
       }
       if (!['vtx-classic:import', 'vtx-classic:sequence', 'vtx-classic:arrangement', 'vtx-classic:mix', 'vtx-classic:save'].includes(message.type) ||
@@ -727,7 +775,7 @@
       post('vtx-classic:ready', { instanceId });
       publishTransportRange(true);
     }
-    void catalogReady.then(announceReady);
+    catalogReady.then(announceReady);
   }
 
   function rackPlacement(asset, mode) {

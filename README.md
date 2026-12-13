@@ -18,7 +18,11 @@ Requires a recent Node.js version with `node:sqlite` support.
 npm run dev
 ```
 
-Open `http://127.0.0.1:4173`. The preview uses local, temporary project and media storage. If the Bearing production pack is present in the preview's configured location, its media appears as fixtures.
+Open `http://127.0.0.1:4173`. The standalone preview saves projects and media in the current browser profile using local storage. Reopen it using the same browser and address. This storage does not sync with the hosted site or VTX, and clearing browser site data removes it.
+
+The Media Bin keeps imported sources independently of their timeline clips. Place a source at the playhead on a selected compatible track; if the range is occupied, choose a clear range or another track. In the Audio controller, importing multiple clips places them at the playhead on separate tracks. Sending tracks to Video updates their existing links rather than duplicating them.
+
+Playback and import depend on the formats and codecs supported by the browser. A container extension alone does not guarantee that its video or audio streams can be decoded. If a file cannot be previewed or its audio cannot be extracted, keep the original and use a compatible editing copy.
 
 To build the site bundle without publishing it:
 

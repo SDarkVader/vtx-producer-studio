@@ -45,7 +45,7 @@ function outputName(name, fallback) {
   if (typeof name !== 'string' || !name.trim() || name.length > 160) {
     throw new TypeError('Give the output a name with up to 160 characters.');
   }
-  return name.trim().replace(/[\x00-\x1f<>:"/\\|?*]/g, '-').replace(/\.wav$/i, '') + '.wav';
+  return name.trim().replace(/[\s\S]/g, c => c.charCodeAt(0) < 32 ? '-' : c).replace(/[<>:"/\\|?*]/g, '-').replace(/\.wav$/i, '') + '.wav';
 }
 
 function soundSeed(seed) {
@@ -125,38 +125,46 @@ function paintTones(output, recipe, preset, intensity, tone, noise) {
   }
 }
 
+function paintStrike(output, { start, span, brightness, phase, angle, decayRate, weight, pan, isStep, grit, impact }, noise) {
+  let sound = 0;
+  let envelope = 1;
+  for (let index = 0; index < span; index += 1) {
+    const white = noise() * 2 - 1;
+    sound += (white - sound) * brightness;
+    const attack = Math.min(1, index / (isStep ? 200 : 82));
+    const scrape = isStep ? .69 + .31 * Math.sin(index * .0019) : .72 + .28 * Math.sin(index * .005 + phase);
+    const knock = Math.sin(angle * index + phase) * .68 + Math.sin(angle * index * 2.661) * .32;
+    const transient = (sound * grit * scrape + knock * impact * envelope) * envelope * attack * weight;
+    output[0][start + index] += transient * pan;
+    output[1][start + index] += transient * (1.8 - pan);
+    envelope *= decayRate;
+  }
+}
+
 function paintStrikes(output, recipe, preset, duration, intensity, tone, noise) {
   const [pace, decay, fundamental, gritCut, grit, impact] = recipe.strike;
   const size = output[0].length;
   const isStep = preset === 'stone-steps' || preset === 'gravel-steps';
   const room = 1 / sampleRate;
   let at = preset === 'rain-glass' ? noise() / 30 : Math.min(.085, duration * .13);
-  for (let event = 0; at < duration; event += 1) {
+  let event = 0;
+  while (at < duration) {
     const start = Math.floor(at * sampleRate);
     const tail = decay * (.72 + noise() * .53);
     const span = Math.min(size - start, Math.ceil(tail * 6 * sampleRate));
     const pitch = fundamental * (.78 + tone * .47) * (.83 + noise() * .36);
     const brightness = coefficient(gritCut * (.74 + tone * .58) * (.72 + noise() * .46));
     const weight = (.59 + noise() * .40) * (.42 + .58 * intensity);
-    const pan = isStep ? (event % 2 ? .60 : 1.14) : .63 + noise() * .50;
+    let pan;
+    if (isStep) pan = event % 2 ? .60 : 1.14;
+    else pan = .63 + noise() * .50;
     const phase = noise() * twoPi;
     const angle = pitch * twoPi / sampleRate;
     const decayRate = Math.exp(-room / tail);
-    let sound = 0;
-    let envelope = 1;
-    for (let index = 0; index < span; index += 1) {
-      const white = noise() * 2 - 1;
-      sound += (white - sound) * brightness;
-      const attack = Math.min(1, index / (isStep ? 200 : 82));
-      const scrape = isStep ? .69 + .31 * Math.sin(index * .0019) : .72 + .28 * Math.sin(index * .005 + phase);
-      const knock = Math.sin(angle * index + phase) * .68 + Math.sin(angle * index * 2.661) * .32;
-      const transient = (sound * grit * scrape + knock * impact * envelope) * envelope * attack * weight;
-      output[0][start + index] += transient * pan;
-      output[1][start + index] += transient * (1.8 - pan);
-      envelope *= decayRate;
-    }
+    paintStrike(output, { start, span, brightness, phase, angle, decayRate, weight, pan, isStep, grit, impact }, noise);
     const variation = isStep ? .90 + noise() * .20 : .45 + noise() * 1.1;
     at += variation / (pace * (.70 + intensity * .6));
+    event += 1;
   }
 }
 
@@ -270,7 +278,9 @@ async function decodeFresh(source) {
 }
 
 function decodeSource(source) {
-  const cache = source instanceof Blob ? fileDecodes : typeof source === 'string' ? urlDecodes : null;
+  let cache = null;
+  if (source instanceof Blob) cache = fileDecodes;
+  else if (typeof source === 'string') cache = urlDecodes;
   if (!cache) return decodeFresh(source);
   if (cache.has(source)) return cache.get(source);
   const pending = decodeFresh(source);
@@ -359,7 +369,7 @@ function gate(channels, db) {
   }
 }
 
-export async function prepareAudio(source, options = {}) {
+function preparationSettings(options) {
   const start = option(options.start, 0, 0, 86400, 'Start time');
   const end = option(options.end, null, 0, 86400, 'End time');
   if (end !== null && end <= start) throw new Error('Choose an end time after the start time.');
@@ -371,11 +381,16 @@ export async function prepareAudio(source, options = {}) {
   if (highPass > 0 && lowPass > 0 && highPass >= lowPass) throw new Error('The high-pass cutoff must be below the low-pass cutoff.');
   const noiseGate = options.noiseGate == null || options.noiseGate === false
     ? null : option(options.noiseGate, null, -84, -6, 'Noise gate');
-  const normalize = options.normalize === true ? -1 : options.normalize === false || options.normalize == null
-    ? null : option(options.normalize, null, -24, 0, 'Normalization target');
+  let normalize = null;
+  if (options.normalize === true) normalize = -1;
+  else if (options.normalize !== false && options.normalize != null) normalize = option(options.normalize, null, -24, 0, 'Normalization target');
   if (options.reverse != null && typeof options.reverse !== 'boolean') throw new TypeError('Reverse must be on or off.');
   const filename = outputName(options.name, 'Prepared audio');
+  return { start, end, gainDb, fadeIn, fadeOut, highPass, lowPass, noiseGate, normalize, filename, reverse: options.reverse };
+}
 
+export async function prepareAudio(source, options = {}) {
+  const { start, end, gainDb, fadeIn, fadeOut, highPass, lowPass, noiseGate, normalize, filename, reverse } = preparationSettings(options);
   const buffer = await decodeSource(source);
   const from = Math.round(start * buffer.sampleRate);
   const to = Math.min(buffer.length, Math.round((end ?? buffer.duration) * buffer.sampleRate));
@@ -386,7 +401,7 @@ export async function prepareAudio(source, options = {}) {
   if (fadeIn > duration || fadeOut > duration) throw new Error('Fade times cannot exceed the prepared range.');
   const channels = await conditionedChannels(buffer, from, frames, highPass, lowPass);
   if (noiseGate !== null) gate(channels, noiseGate);
-  if (options.reverse) for (const channel of channels) channel.reverse();
+  if (reverse) for (const channel of channels) channel.reverse();
   const measured = normalize === null ? null : peakOf(channels);
   const master = toAmplitude(gainDb) * (measured > .000001 ? toAmplitude(normalize) / measured : 1);
   return finishSound(channels, fadeIn, fadeOut, master, filename);

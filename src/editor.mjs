@@ -1,4 +1,4 @@
-import {makeProject,normalizeProject,assertProjectFile,includeMedia,removeFromBin,makeTrack,makeClip,sequenceEnd,splitClip,copyTracks,relinkClassicMedia,mergeClassicSettings,withoutRadioLink} from './production-state.mjs';
+import {makeProject,normalizeProject,assertProjectFile,includeMedia,removeFromBin,occupiedRange,placementTarget,makeTrack,makeClip,sequenceEnd,splitClip,copyTracks,relinkClassicMedia,mergeClassicSettings,withoutRadioLink} from './production-state.mjs';
 import {createMediaEngine,looks,effects,keyframeValues} from './media-engine.mjs';
 import {bearingAssets} from './bearing.mjs';
 import {makeProject as sampleProject,projectPresets} from './templates.mjs';
@@ -115,7 +115,7 @@ function dialog(title,...body) {
   if (!$('dialog').open) $('dialog').showModal();
 }
 const close = () => { if ($('dialog').open) $('dialog').close(); };
-const safeName = name => (name || 'Untitled project').trim().replace(/[<>:"/\\|?*\x00-\x1f]/g,'-').slice(0,100) || 'Untitled project';
+const safeName = name => (name || 'Untitled project').trim().replace(/[\s\S]/g, c => c.charCodeAt(0) < 32 ? '-' : c).replace(/[<>:"/\\|?*]/g,'-').slice(0,100) || 'Untitled project';
 const sourceLabel = item => assets.get(item?.assetId)?.name || item?.sourceName || 'Media unavailable';
 const local = {
   get(key) { try{return JSON.parse(localStorage.getItem('vtx-production:'+key));}catch{return null;} },
@@ -136,7 +136,13 @@ async function api(path,init) {
   return result;
 }
 const projectBin = () => new Set(project.mediaIds);
-const pendingInProject = () => project.mediaIds.some(id=>pending.has(id));
+const missingInProject = () => project.mediaIds.some(id=>!assets.has(id));
+const pendingInProject = () => missingInProject() || project.mediaIds.some(id=>pending.has(id));
+function mediaStatus() {
+  if (missingInProject()) status('error','Relink missing media');
+  else if (project.mediaIds.some(id=>pending.get(id)?.error)) status('error','Retry failed media');
+  else status('working',pendingInProject()?'Saving media…':'Saving…');
+}
 const resolveUrl = asset => asset?.source!=='drive' ? asset?.proxyUrl || asset?.url || null : null;
 const activeClip = () => project.clips.find(clip=>clip.id===selectedClip);
 const activeTrack = () => project.tracks.find(track=>track.id===selectedTrack);
@@ -216,15 +222,21 @@ function renderTime() {
 }
 function renderTransport() {
   const busy=waiting || playback.buffering;
-  $('play').textContent=waiting&&!playback.playing?'…':playback.playing?'Ⅱ':'▶';
+  let playText=playback.playing?'Ⅱ':'▶';
+  if (waiting&&!playback.playing) playText='…';
+  $('play').textContent=playText;
   $('play').setAttribute('aria-label',playback.playing || waiting?'Pause':'Play');
   $('play').disabled=exportBusy || (!monitorEnd() && !recorder);
   $('export').disabled=exportBusy || !!recorder;
   $('record').disabled=openingMic || exportBusy;
-  $('record').textContent=openingMic?'Opening input…':recorder?(recorder.started?'■ Finish take':'Cancel take'):'● Record';
+  let recordText='● Record';
+  if (openingMic) recordText='Opening input…';
+  else if (recorder) recordText=recorder.started?'■ Finish take':'Cancel take';
+  $('record').textContent=recordText;
   $('record').setAttribute('aria-pressed',!!recorder);
-  const msg=openingMic?'Opening microphone…':recorder ? (recorder.started?'Recording · '+(pitchLabel || clock(time-recorder.at)):'Arming microphone…')
-    : error || (busy?'Preparing media…':playback.mediaWarning || '');
+  let msg=error || (busy?'Preparing media…':playback.mediaWarning || '');
+  if (openingMic) msg='Opening microphone…';
+  else if (recorder) msg=recorder.started?'Recording · '+(pitchLabel || clock(time-recorder.at)):'Arming microphone…';
   const banner=$('playback-status');banner.hidden=!msg;banner.value=msg;
 }
 function showProgram() {
@@ -276,8 +288,9 @@ async function play(at=monitorTime(),{restart=false}={}) {
     resetAudioMonitor();
   }
   const limit=program && loop && loopRange ? loopRange : null;
-  const position=limit && (at<limit.start || at>=limit.end) ? limit.start :
-    at>=monitorEnd()-.005?0:at;
+  let position=at;
+  if (limit && (at<limit.start || at>=limit.end)) position=limit.start;
+  else if (at>=monitorEnd()-.005) position=0;
   error='';waiting=true;renderTransport();
   try {
     const started=engine.play(position);
@@ -328,7 +341,7 @@ function markDirty() {
   revision++; dirty=true;
   locate(project.id);
   local.set('draft:'+project.id,{project,version});
-  if (!conflict) status('working',pendingInProject()?'Saving media…':'Saving…');
+  if (!conflict) mediaStatus();
   clearTimeout(saveTimer);
   saveTimer=setTimeout(()=>void save(),580);
 }
@@ -354,23 +367,49 @@ function restore(redo=false) {
   markDirty();render();
 }
 function showConflict() {
-  dialog('Another device saved this project',el('p',null,'Open its current revision or keep your edits as a new project.'),
-    row(button('Open cloud revision',()=>{
+  dialog(window.__vtxLocalStorage?'A newer revision exists in this browser':'Another device saved this project',el('p',null,'Open its current revision or keep your edits as a new project.'),
+    row(button(window.__vtxLocalStorage?'Open saved revision':'Open cloud revision',()=>{
       const remote=conflict;
       local.remove('draft:'+project.id);
       activate(normalizeProject(remote.data,remote.id),remote.version);
       close();
-    }),button('Keep my edits as a new project',()=>{
+    }),button('Keep my edits as a new project',async event=>{
+      const owner=project.id;
+      const priorDraft=local.get('draft:'+owner);
       const draft=copy(project);draft.id=uuid();draft.name=project.name.slice(0,84)+' · Recovered';
-      activate(draft);markDirty();close();void save();
+      const control=event.currentTarget;
+      control.disabled=true;
+      try {
+        if (!await flushRadio()) return;
+        await copyAudioSession(owner,draft.id);
+        if (project.id!==owner) return;
+        activate(draft);markDirty();close();
+        if (await save() && JSON.stringify(local.get('draft:'+owner))===JSON.stringify(priorDraft)) {
+          local.remove('draft:'+owner);
+        }
+      } catch(error) {
+        note('Could not copy the Audio session. '+error.message);
+      } finally { control.disabled=false; }
     },{primary:true})));
+}
+function reportSaveFailure(error,force) {
+  if (error.status===409 && error.result.project) {conflict=error.result.project;status('conflict','Save conflict');if(force)showConflict();}
+  else { status('error','Draft on this device'); if(force)note(error.message); }
 }
 async function save(force=false) {
   clearTimeout(saveTimer);
-  while (saving) await saving;
-  if (conflict) {if(force) showConflict();return false;}
+  for (;;) {
+    const inFlight = saving;
+    if (!inFlight) break;
+    await inFlight;
+  }
+  if (conflict) {if(force) { showConflict(); } return false;}
+  if (pendingInProject()) {
+    mediaStatus();
+    if (force) note('Wait for uploads or retry, relink or remove missing media in the bin.');
+    return false;
+  }
   if (!dirty && (!force || version)) return true;
-  if (pendingInProject()) {status('working','Saving media…');if(force) note('Wait for media uploads or retry failed items in the bin.');return false;}
   const snapshot=copy(project), sequence=revision, base=version;
   status('working','Saving…');
   const task=(async()=>{
@@ -380,17 +419,13 @@ async function save(force=false) {
       version=saved.version;
       locate(project.id);
       registerProject();
-      if (sequence===revision) {dirty=false;local.remove('draft:'+project.id);status('saved','Saved to cloud');}
+      if (sequence===revision) {dirty=false;local.remove('draft:'+project.id);status('saved',window.__vtxLocalStorage?'Saved locally':'Saved to cloud');}
       else {
         local.set('draft:'+project.id,{project,version});
         saveTimer=setTimeout(()=>void save(),180);
       }
       return true;
-    } catch(error) {
-      if (error.status===409 && error.result.project) {conflict=error.result.project;status('conflict','Save conflict');if(force)showConflict();}
-      else { status('error','Draft on this device'); if(force)note(error.message); }
-      return false;
-    }
+    } catch(error) {reportSaveFailure(error,force);return false;}
   })();
   saving=task;
   try { return await task; } finally { if(saving===task) saving=null; }
@@ -413,9 +448,31 @@ function activate(next,versionNumber=0) {
   locate(version?project.id:null);
   $('project-name').value=project.name;
   engine.seek(time);
-  status('saved',version?'Saved to cloud':'New project');
+  if (pendingInProject()) mediaStatus();
+  else {
+    let message='New project';
+    if (version) message=window.__vtxLocalStorage?'Saved locally':'Saved to cloud';
+    status('saved',message);
+  }
   render();
   if (dockStarted) radio.activate(project.id);
+}
+async function restoreClassicSettings(next,id,remote) {
+  if (!remote || next.classicMediaChecked) return;
+  const legacy=await api(route('classic_'+id)).catch(()=>null);
+  if (legacy) {
+    mergeClassicSettings(next,legacy.project?.data);
+    next.classicMediaChecked=true;
+  }
+}
+function activateOpenedProject(next,draft,remote) {
+  if (draft && (!remote || draft.version===remote.version)) {
+    activate(next,draft.version);
+    markDirty();
+  } else if (draft) {
+    activate(next,draft.version);
+    conflict=remote;dirty=true;status('conflict','Save conflict');
+  } else activate(next,remote.version);
 }
 async function openProject(id,{initial=false}={}) {
   if (!id || loading || recorder || openingMic || imports || exportBusy || radioTransfer) {updateProjectList();return;}
@@ -432,20 +489,8 @@ async function openProject(id,{initial=false}={}) {
     });
     if (!remote && !draft) throw new Error('That project is unavailable.');
     const next=normalizeProject(draft?.project || remote.data,id);
-    if (remote && !next.classicMediaChecked) {
-      const legacy=await api(route('classic_'+id)).catch(()=>null);
-      if (legacy) {
-        mergeClassicSettings(next,legacy.project?.data);
-        next.classicMediaChecked=true;
-      }
-    }
-    if (draft && (!remote || draft.version===remote.version)) {
-      activate(next,draft.version);
-      markDirty();
-    } else if (draft) {
-      activate(next,draft.version);
-      conflict=remote;dirty=true;status('conflict','Save conflict');
-    } else activate(next,remote.version);
+    await restoreClassicSettings(next,id,remote);
+    activateOpenedProject(next,draft,remote);
   } catch(error) {status('error','Project unavailable');note(error.message);}
   finally {loading=false;$('projects').disabled=false;updateProjectList();}
 }
@@ -454,13 +499,19 @@ async function startProject(next,shouldSave=true,copyFrom=null) {
   if (!await flushRadio() || (dirty && !await save(true))) return;
   if (copyFrom) {
     try {
-      const {project:audio}=await api(route('classic_'+copyFrom));
-      if (audio) await api(route('classic_'+next.id),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({version:0,data:audio.data})});
+      await copyAudioSession(copyFrom,next.id);
     } catch(error) {note('Could not copy the Audio session. '+error.message);return;}
   }
   activate(normalizeProject(next,next.id));
   close();
   if (shouldSave) {markDirty();await save();}
+}
+
+async function copyAudioSession(sourceId,destinationId) {
+  const {project:audio}=await api(route('classic_'+sourceId));
+  if (audio) await api(route('classic_'+destinationId),{
+    method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({version:0,data:audio.data}),
+  });
 }
 
 function hydrateAssets(list) {
@@ -513,12 +564,13 @@ function readDuration(url,kind) {
     media.src=url;
   });
 }
-async function stage(file,duration) {
+async function stage(file,duration,id=uuid()) {
   const type=guessType(file), family=type.split('/')[0];
   const kind=['audio','video','image'].includes(family)?family:'document';
   const url=URL.createObjectURL(file);
-  const item={id:uuid(),name:file.name,kind,type,url,file,size:file.size,group:'studio',source:'local',
+  const item={id,name:file.name,kind,type,url,file,size:file.size,group:'studio',source:'local',
     createdAt:new Date().toISOString(),duration:duration || await readDuration(url,kind)};
+  local.set('import:'+item.id,{name:item.name,size:item.size,type:item.type});
   pending.set(item.id,item);assets.set(item.id,item);
   if (item.size<=256*1024*1024) void keepPending(item);
   return item;
@@ -532,15 +584,26 @@ async function upload(item) {
       onProgress:(n,total)=>{$('bin-status').textContent=item.name+' · '+Math.floor(n/total*100)+'%';}});
     pending.delete(item.id);
     assets.set(item.id,{...asset,source:'cloud'});
+    local.remove('import:'+item.id);
     await dropPending(item.id);
     setTimeout(()=>URL.revokeObjectURL(item.url),30000);
     return true;
-  } catch(error) {item.error=error.message;note(item.name+' · '+error.message);return false;}
+  } catch(error) {item.error=error.message;mediaStatus();note(item.name+' · '+error.message);return false;}
   finally {
     item.uploading=false;
     renderBin();
     if (!imports && dirty && !pendingInProject()) void save();
   }
+}
+async function importMediaFile(file,owner,videos) {
+  if (!file.size || file.size>maxMediaUploadSize) {note(file.name+' is empty or exceeds the upload limit.');return {added:0,saved:0};}
+  const item=await stage(file);
+  const added=owner===project.id ? 1 : 0;
+  if (added) {includeMedia(project,[item.id]);markDirty();}
+  renderBin();
+  const saved=await upload(item) ? 1 : 0;
+  if (saved && item.kind==='video') videos.push(item.id);
+  return {added,saved};
 }
 async function importFiles(files) {
   if (!files.length || imports || recorder || openingMic || exportBusy) return;
@@ -551,21 +614,18 @@ async function importFiles(files) {
   $('bin-scope').value='project';$('bin-search').value='';
   try {
     for (const file of files) {
-      if (!file.size || file.size>maxMediaUploadSize) {note(file.name+' is empty or exceeds the upload limit.');continue;}
-      const item=await stage(file);
-      if (owner===project.id) {includeMedia(project,[item.id]);markDirty();added++;}
-      renderBin();
-      if (await upload(item)) {
-        saved++;
-        if (item.kind==='video') videos.push(item.id);
-      }
+      const result=await importMediaFile(file,owner,videos);
+      added+=result.added;saved+=result.saved;
     }
   } finally {
     imports=false;$('import').disabled=false;$('media-file').value='';
     if (dirty && !pendingInProject()) await save();
     render();
   }
-  if (added) note(saved===added?added+' '+(added===1?'source added':'sources added')+' to Media Bin.':saved+' saved · '+(added-saved)+' pending in Media Bin.');
+  if (added) {
+    const noun=added===1?'source added':'sources added';
+    note(saved===added?added+' '+noun+' to Media Bin.':saved+' saved · '+(added-saved)+' pending in Media Bin.');
+  }
   if (owner===project.id && videos.length) void syncProjectVideoAudio(videos);
 }
 
@@ -576,40 +636,113 @@ function addToBin(asset) {
 }
 function removeBin(asset) {
   if (project.clips.some(clip=>clip.assetId===asset.id)) {note('Remove its timeline clips before removing this source from the bin.');return;}
-  modify(data=>{removeFromBin(data,asset.id);},{history:false});
+  if (modify(data=>{removeFromBin(data,asset.id);},{history:false})) local.remove('import:'+asset.id);
 }
-function renderBin() {
-  const bin=projectBin(), shared=$('bin-scope').value==='shared', search=$('bin-search').value.trim().toLowerCase();
+function binItem(asset,shared,bin) {
+  const item=el('div','asset'); item.dataset.kind=asset.kind; item.dataset.active=selectedAsset===asset.id;
+  let uploadStatus=null;
+  if (asset.error) uploadStatus='Upload failed';
+  else if (asset.uploading) uploadStatus='Uploading';
+  else if (asset.source==='local') uploadStatus='Pending';
+  const meta=[asset.kind,asset.duration?clock(asset.duration):null,asset.proxyUrl?'edit copy':null,uploadStatus].filter(Boolean).join(' · ');
+  const main=el('div','asset-main');
+  main.append(button(asset.name,()=>void openSource(asset),{title:'Preview '+asset.name}),el('small',null,meta));
+  const ops=el('div','asset-actions');
+  if (asset.source==='local' && !asset.uploading) ops.append(button('Retry',()=>void upload(asset),{title:'Retry '+asset.name}));
+  if (shared && !bin.has(asset.id)) ops.append(button('Keep',()=>addToBin(asset),{title:'Add '+asset.name+' to project bin'}));
+  if (asset.kind!=='document' && resolveUrl(asset)) {
+    ops.append(button('Place',()=>void place(asset),{title:'Place '+asset.name+' at playhead'}));
+    item.draggable=true;
+    item.addEventListener('dragstart',event=>{event.dataTransfer.setData('text/vtx-source',asset.id);event.dataTransfer.effectAllowed='copy';});
+  }
+  if (!shared && !project.clips.some(clip=>clip.assetId===asset.id)) ops.append(button('−',()=>removeBin(asset),{title:'Remove '+asset.name+' from bin'}));
+  item.append(el('span','asset-type',{video:'V',audio:'A',image:'I',document:'D'}[asset.kind]||'·'),main,ops);
+  return item;
+}
+
+async function relinkDuration(file,family,referenced) {
+  if (!referenced.length || !['audio','video'].includes(family)) return 0;
+  const url=URL.createObjectURL(file);
+  let duration;
+  try { duration=await readDuration(url,family); } finally { URL.revokeObjectURL(url); }
+  const required=Math.max(...referenced.map(clip=>clip.in+clip.duration*(clip.rate || 1)));
+  if (!duration || duration+.05<required) {note('Choose media long enough to cover the edited clip.');return null;}
+  return duration;
+}
+
+async function relinkMissing(file,id,owner,original) {
+  if (!file || owner!==project.id || !projectBin().has(id) || assets.has(id) || imports) return;
+  if (!file.size || file.size>maxMediaUploadSize ||
+      (original && (file.size!==original.size || guessType(file)!==original.type))) {
+    note('Choose the original file with the same format and size.');return;
+  }
+  const family=guessType(file).split('/')[0];
+  const referenced=project.clips.filter(clip=>clip.assetId===id);
+  const expected=new Set(referenced.map(clip=>project.tracks.find(track=>track.id===clip.trackId)?.kind).filter(Boolean));
+  if ((expected.has('audio') && family!=='audio') || (expected.has('video') && !['video','image'].includes(family))) {
+    note('Choose media compatible with the missing clip’s track.');return;
+  }
+  imports=true;
+  try {
+    const duration=await relinkDuration(file,family,referenced);
+    if (duration===null) return;
+    const replacement=await stage(file,duration,id);
+    markDirty();
+    if (await upload(replacement) && replacement.kind==='video') void syncProjectVideoAudio([id]);
+  } finally {
+    imports=false;
+    render();
+    if (!pendingInProject()) void save();
+  }
+}
+
+function missingBinItem(id) {
+  const original=local.get('import:'+id);
+  const name=original?.name || project.clips.find(c=>c.assetId===id)?.sourceName || id;
+  const item=el('div','asset');
+  item.dataset.kind='missing';
+  const main=el('div','asset-main');
+  main.append(el('strong',null,name),el('small',null,'Missing media'));
+  const owner=project.id;
+  const relink=button('Relink',()=>{
+    const picker=Object.assign(el('input'),{type:'file'});
+    picker.onchange=()=>void relinkMissing(picker.files[0],id,owner,original);
+    picker.click();
+  });
+  const actions=el('div','asset-actions');
+  actions.append(relink,button('Remove',()=>removeBin({id})));
+  item.append(el('span','asset-type','!'),main,actions);
+  return item;
+}
+
+function binMatches(bin,shared,search) {
   const matches=[...assets.values()].filter(asset=>(shared ? !asset.hiddenFromShared : bin.has(asset.id)) && (!search || (asset.name+' '+asset.group).toLowerCase().includes(search)));
   if (!shared) matches.sort((a,b)=>project.mediaIds.indexOf(a.id)-project.mediaIds.indexOf(b.id));
   else matches.sort((a,b)=>(b.createdAt||'').localeCompare(a.createdAt||''));
+  return matches;
+}
+function binEmptyMessage(search,shared) {
+  if (search) return 'No files match your search.';
+  if (shared) return 'The shared library is empty.';
+  return 'Import files here or select Shared library. Place a source when you want it on the timeline.';
+}
+function renderBin() {
+  const bin=projectBin(), shared=$('bin-scope').value==='shared', search=$('bin-search').value.trim().toLowerCase();
+  const matches=binMatches(bin,shared,search);
   const list=document.createDocumentFragment();
-  for (const asset of matches) {
-    const item=el('div','asset'); item.dataset.kind=asset.kind; item.dataset.active=selectedAsset===asset.id;
-    const meta=[asset.kind,asset.duration?clock(asset.duration):null,asset.proxyUrl?'edit copy':null,
-      asset.error?'Upload failed':asset.uploading?'Uploading':asset.source==='local'?'Pending':null].filter(Boolean).join(' · ');
-    const main=el('div','asset-main');
-    main.append(button(asset.name,()=>void openSource(asset),{title:'Preview '+asset.name}),el('small',null,meta));
-    const ops=el('div','asset-actions');
-    if (asset.source==='local' && !asset.uploading) ops.append(button('Retry',()=>void upload(asset),{title:'Retry '+asset.name}));
-    if (shared && !bin.has(asset.id)) ops.append(button('Keep',()=>addToBin(asset),{title:'Add '+asset.name+' to project bin'}));
-    if (asset.kind!=='document' && resolveUrl(asset)) {
-      ops.append(button('Place',()=>void place(asset),{title:'Place '+asset.name+' at playhead'}));
-      item.draggable=true;
-      item.addEventListener('dragstart',event=>{event.dataTransfer.setData('text/vtx-source',asset.id);event.dataTransfer.effectAllowed='copy';});
-    }
-    if (!shared && !project.clips.some(clip=>clip.assetId===asset.id)) ops.append(button('−',()=>removeBin(asset),{title:'Remove '+asset.name+' from bin'}));
-    item.append(el('span','asset-type',{video:'V',audio:'A',image:'I',document:'D'}[asset.kind]||'·'),main,ops);
-    list.append(item);
-  }
-  if (!matches.length) list.append(el('p','hint',search?'No files match your search.':shared?'The shared library is empty.':'Import files here or select Shared library. Place a source when you want it on the timeline.'));
+  for (const asset of matches) list.append(binItem(asset,shared,bin));
+
+  // Assets too large for the temporary store can leave a durable draft ID without
+  // a file. Never invent media or attach another file with a matching name.
+  if (!shared) for (const id of bin) if (!assets.has(id)) list.append(missingBinItem(id));
+  if (!matches.length && !list.childNodes.length) list.append(el('p','hint',binEmptyMessage(search,shared)));
   $('bin-items').replaceChildren(list);
   if (![...pending.values()].some(item=>item.uploading)) $('bin-status').textContent=matches.length+' '+(matches.length===1?'source':'sources')+(shared?' in shared library':' in this project');
 }
 
 async function openSource(asset) {
   if (recorder || exportBusy) return;
-  if (asset.kind==='document') { if(resolveUrl(asset))window.open(resolveUrl(asset),'_blank','noopener');return; }
+  if (asset.kind==='document') { if(resolveUrl(asset)) { window.open(resolveUrl(asset),'_blank','noopener'); } return; }
   const duration=asset.duration || await readDuration(resolveUrl(asset),asset.kind);
   if (!duration) {note('This browser could not preview '+asset.name+'. Import a compatible playback copy.');return;}
   pauseMonitor();error='';selectedAsset=asset.id;selectedClip=null;selectedTrack=null;
@@ -643,24 +776,25 @@ function addTrack(kind) {
   reveal(track.id);
   return track;
 }
-function compatible(track,asset) {return track && (asset.kind==='audio'?track.kind==='audio':track.kind==='video');}
-async function place(asset,{trackId,time:at=time,in:offset=0,duration}={}) {
+async function place(asset,{trackId,time:at=time,in:offset=0,duration,useSelection=true}={}) {
   if (!resolveUrl(asset) || asset.kind==='document' || recorder || exportBusy) return;
   const owner=project.id;
+  const preferredId=trackId || (useSelection?selectedTrack:null);
+  const hadPreferred=project.tracks.some(track=>track.id===preferredId);
   const length=asset.duration || await readDuration(resolveUrl(asset),asset.kind);
-  if (!length || project.id!==owner) {if(!length)note('Use a browser-compatible copy of '+asset.name+'.');return;}
-  const desired=project.tracks.find(track=>track.id===(trackId || selectedTrack));
-  if (trackId && !compatible(desired,asset)) {note(asset.kind==='audio'?'Drop this source on an audio track.':'Drop this source on a video track.');return;}
+  if (!length || project.id!==owner) {if(!length) { note('Use a browser-compatible copy of '+asset.name+'.'); } return;}
+  if (hadPreferred && !project.tracks.some(track=>track.id===preferredId)) {note('The selected track no longer exists. Choose a track and try again.');return;}
   const kind=asset.kind==='audio'?'audio':'video';
   const span=Math.max(frame,Math.min(duration ?? length-offset,length-offset));
-  const overlaps=track=>project.clips.some(clip=>clip.trackId===track.id && clip.start<at+span-.001 && clip.start+clip.duration>at+.001);
-  if (trackId && overlaps(desired)) {note('This range is occupied. Move the clip or choose an empty lane.');return;}
-  const found=compatible(desired,asset)&&!overlaps(desired)?desired:project.tracks.find(track=>compatible(track,asset)&&!overlaps(track));
+  const target=placementTarget(project,kind,at,span,preferredId,Boolean(trackId));
+  if (target.error==='incompatible') {note(kind==='audio'?'Drop this source on an audio track.':'Drop this source on a video track.');return;}
+  if (target.error==='occupied') {note('This range is occupied. Move the clip or choose an empty lane.');return;}
+  const found=target.track;
   const track=found || makeTrack(project,kind);
   const clip=makeClip({...asset,duration:length},track.id,Math.max(0,at),{in:offset,duration:span});
   if (!clip) {note('Choose a non-empty source range.');return;}
   showProgram();
-  if(!modify(()=>{if(!found) insertTrack(track);project.clips.push(clip);selectedTrack=track.id;selectedClip=clip.id;selectedAsset=asset.id;}))return;
+  if(!modify(()=>{if(!found) { insertTrack(track); } project.clips.push(clip);selectedTrack=track.id;selectedClip=clip.id;selectedAsset=asset.id;}))return;
   seek(clip.start);reveal(track.id,clip.start);
   return clip;
 }
@@ -711,6 +845,12 @@ function keyOffset(clip,delta) {
 function editClip(id,patch) {
   const clip=project.clips.find(clip=>clip.id===id);
   if (!clip) return;
+  if ((patch.start!=null || patch.duration!=null || patch.trackId!=null) &&
+      occupiedRange(project,patch.trackId ?? clip.trackId,patch.start ?? clip.start,patch.duration ?? clip.duration,id)) {
+    note('This range is occupied. Move the clip or choose an empty lane.');
+    renderInspector();
+    return;
+  }
   const trim=patch.duration!=null && patch.duration!==clip.duration && patch.start!=null && patch.start!==clip.start;
   const keys=trim?keyOffset(clip,patch.start-clip.start):{};
   const resume=playback.playing&&!source;
@@ -747,6 +887,10 @@ function duplicateClip() {
   const clip=activeClip();
   if (!clip) return;
   const clone={...withoutRadioLink(clip),id:uuid(),start:ms(clip.start+clip.duration)};
+  if (occupiedRange(project,clone.trackId,clone.start,clone.duration)) {
+    note('The next range is occupied. Move the clip or choose an empty lane.');
+    return;
+  }
   if (modify(()=>{project.clips.push(clone);selectedClip=clone.id;})) seek(clone.start);
 }
 function removeTrack() {
@@ -804,14 +948,26 @@ function keyframeDialog(clip,at=ms(time-clip.start)) {
 }
 function renderInspector() {
   const clip=activeClip(), track=activeTrack(), asset=activeAsset();
-  $('selection-label').textContent=clip?'Clip':track?'Track':asset?'Source':'';
+  let selection='';
+  if (clip) selection='Clip';
+  else if (track) selection='Track';
+  else if (asset) selection='Source';
+  $('selection-label').textContent=selection;
   const panel=drawInspector({ui,project,track,clip,asset,source,expanded,time,looks,effects,
     onClip:patch=>editClip(clip.id,patch),onTrack:patch=>editTrack(track.id,patch),onKeyframe:keyframeDialog,
     onRemoveClip:removeClip,onRemoveTrack:removeTrack,onDuplicateClip:duplicateClip,onMoveTrack:moveTrack,
     onPrepare:prepareDialog,onPitch:pitchDialog,onExtract:extractDialog});
   if (canEditAudio(asset) || (track && project.clips.some(item=>item.trackId===track.id&&canEditAudio(assets.get(item.assetId))))) {
-    const transfer=button(clip?'Edit clip audio':track?'Edit track audio':'Edit in Audio',()=>void sendToAudio(clip?{clipId:clip.id}:track?{trackId:track.id}:
-      {assetId:asset.id,sourceRange:source?.asset.id===asset.id?{in:source.in,out:source.out}:undefined}));
+    let label='Edit in Audio';
+    if (clip) label='Edit clip audio';
+    else if (track) label='Edit track audio';
+    const transfer=button(label,()=>{
+      let request;
+      if (clip) request={clipId:clip.id};
+      else if (track) request={trackId:track.id};
+      else request={assetId:asset.id,sourceRange:source?.asset.id===asset.id?{in:source.in,out:source.out}:undefined};
+      void sendToAudio(request);
+    });
     transfer.className='edit-audio';panel.append(transfer);
   }
   if (clip && asset?.kind==='video') {
@@ -940,6 +1096,8 @@ function setupWorkspace() {
   });
   const timelineSize=local.get('size:timeline');
   if(Number.isFinite(timelineSize)) setSize(video,'--timeline-size',timelineSize);
+  const compactTimelineSize=local.get('size:timeline-compact');
+  if(Number.isFinite(compactTimelineSize)) setSize(video,'--timeline-size-compact',compactTimelineSize);
   const showMixer=open=>{
     video.dataset.mixer=open?'open':'closed';
     $('show-video-mixer').setAttribute('aria-expanded',open);
@@ -949,11 +1107,21 @@ function setupWorkspace() {
     const open=video.dataset.mixer!=='open';
     showMixer(open);local.set('video-mixer',open);
   });
+  const timelineMin=()=>{
+    if (compact.matches) return 96;
+    return video.dataset.mixer==='open'?66:68;
+  };
+  const timelineMax=()=>{
+    let fraction=.40;
+    if (compact.matches) fraction=.65;
+    else if (video.dataset.mixer==='open') fraction=.36;
+    return Math.max(timelineMin(),Math.floor(video.clientHeight*fraction));
+  };
   wireSplit($('timeline-divider'),$('timeline-pane'),{
-    min:()=>video.dataset.mixer==='open'?66:68,
-    max:()=>Math.max(68,Math.floor(video.clientHeight*(video.dataset.mixer==='open'?.36:.40))),
-    apply:value=>setSize(video,'--timeline-size',value),
-    persist:value=>local.set('size:timeline',value),
+    min:timelineMin,
+    max:timelineMax,
+    apply:value=>setSize(video,compact.matches?'--timeline-size-compact':'--timeline-size',value),
+    persist:value=>local.set(compact.matches?'size:timeline-compact':'size:timeline',value),
   });
 }
 function cueDialog(marker) {
@@ -1076,7 +1244,9 @@ function soundDialog() {
 }
 function audioRange(asset,clip) {
   const at=clip?.in ?? (source?.asset.id===asset.id ? source.in : 0);
-  const length=clip ? clip.duration*(clip.rate||1):source?.asset.id===asset.id ? source.out-source.in : asset.duration;
+  let length=asset.duration;
+  if (clip) length=clip.duration*(clip.rate||1);
+  else if (source?.asset.id===asset.id) length=source.out-source.in;
   return {start:at,end:Math.min(at+(length||120),at+120)};
 }
 function soundUrl(asset) {
@@ -1123,7 +1293,8 @@ function pitchDialog(asset,clip) {
         el('span','muted',Number.isFinite(found.hz)?found.hz.toFixed(1)+' Hz':''));
       list.append(line);
     }
-    const text=result.notes.length ? result.notes.length+' stable '+(result.notes.length===1?'note':'notes')+' detected. Export the analysis from Export.' : 'No stable monophonic pitch was detected.';
+    let text='No stable monophonic pitch was detected.';
+    if (result.notes.length) text=result.notes.length+' stable '+(result.notes.length===1?'note':'notes')+' detected. Export the analysis from Export.';
     dialog('Pitch analysis',el('p',null,text),list);
   }).catch(error=>dialog('Pitch analysis',el('p',null,error.message)));
 }
@@ -1140,11 +1311,51 @@ function endRecordingState(state) {
   if (recorder===state) recorder=null;
   state.stopPitch?.();
   state.stream.getTracks().forEach(track=>track.stop());
-  void state.context?.close().catch(()=>{});
+  state.context?.close().catch(()=>{});
   cancelAnimationFrame(recordFrame);
   pitchLabel='';
   engine.pause();
   renderTransport();
+}
+async function saveRecordedTake(state) {
+  const elapsed=Math.max(frame,(performance.now()-state.clock)/1000);
+  endRecordingState(state);
+  const type=(state.capture.mimeType || 'audio/webm').split(';')[0];
+  let suffix='webm';
+  if (type.includes('mp4')) suffix='m4a';
+  else if (type.includes('ogg')) suffix='ogg';
+  const file=new File(state.parts,'Take '+new Date().toISOString().replace(/[:.]/g,'-')+'.'+suffix,{type});
+  if(!file.size){note('No audio was captured.');return;}
+  const asset=await stage(file,elapsed);
+  let placed=false;
+  if (project.id===state.owner) {
+    includeMedia(project,[asset.id]);
+    markDirty();
+    const target=project.tracks.find(track=>track.id===state.trackId);
+    if (target || !state.trackId) placed=!!await place(asset,{trackId:target?.id,time:state.at,useSelection:false});
+  }
+  if(await upload(asset)) {
+    if (project.id!==state.owner) note('Take saved to the shared media library.');
+    else note(placed?'Take saved to the project.':'Take saved to the Media Bin. Choose a free track to place it.');
+  }
+}
+function monitorRecordingPitch(state) {
+  const Audio=globalThis.AudioContext || globalThis.webkitAudioContext;
+  if (!Audio) return;
+  try {
+    state.context=new Audio();
+    state.context.resume().catch(()=>{});
+    state.stopPitch=watchPitch(state.context,state.stream,reading=>{
+      if (recorder===state) pitchLabel=reading.note?reading.note+' · '+Math.round(reading.hz)+' Hz':'';
+    });
+  } catch {}
+}
+function startRecordingCapture(state,at) {
+  if (recorder!==state || state.started) return;
+  state.at=at;state.clock=performance.now();state.started=true;
+  state.capture.start();
+  const update=()=>{if(recorder===state){renderTransport();recordFrame=requestAnimationFrame(update);}};
+  update();
 }
 async function toggleRecord() {
   if (recorder) {
@@ -1162,44 +1373,12 @@ async function toggleRecord() {
     const capture=new MediaRecorder(stream);
     const state={capture,stream,owner:project.id,at:time,trackId:activeTrack()?.kind==='audio'?selectedTrack:null,parts:[],started:false};
     recorder=state;
-    const Audio=globalThis.AudioContext || globalThis.webkitAudioContext;
-    if(Audio) {
-      try {
-        state.context=new Audio();
-        void state.context.resume().catch(()=>{});
-        state.stopPitch=watchPitch(state.context,stream,reading=>{
-          if (recorder===state) pitchLabel=reading.note?reading.note+' · '+Math.round(reading.hz)+' Hz':'';
-        });
-      } catch {}
-    }
+    monitorRecordingPitch(state);
     capture.ondataavailable=event=>{if(event.data.size)state.parts.push(event.data);};
     capture.onerror=()=>{endRecordingState(state);note('The recording input was interrupted.');};
-    capture.onstop=async()=>{
-      const elapsed=Math.max(frame,(performance.now()-state.clock)/1000);
-      endRecordingState(state);
-      const type=(capture.mimeType || 'audio/webm').split(';')[0];
-      const suffix=type.includes('mp4')?'m4a':type.includes('ogg')?'ogg':'webm';
-      const file=new File(state.parts,'Take '+new Date().toISOString().replace(/[:.]/g,'-')+'.'+suffix,{type});
-      if(!file.size){note('No audio was captured.');return;}
-      const asset=await stage(file,elapsed);
-      if (project.id===state.owner) {
-        includeMedia(project,[asset.id]);
-        markDirty();
-        const target=project.tracks.find(track=>track.id===state.trackId);
-        const overlap=target && project.clips.some(clip=>clip.trackId===target.id && clip.start<state.at+elapsed && clip.start+clip.duration>state.at);
-        await place(asset,{trackId:target&&!overlap?target.id:null,time:state.at});
-      }
-      if(await upload(asset)) note('Take saved to the project.');
-    };
-    const start=at=>{
-      if (recorder!==state || state.started) return;
-      state.at=at;state.clock=performance.now();state.started=true;
-      capture.start();
-      const update=()=>{if(recorder===state){renderTransport();recordFrame=requestAnimationFrame(update);}};
-      update();
-    };
-    await engine.play(state.at,{onStart:start});
-    if (recorder===state && !playback.playing && !state.started) start(state.at);
+    capture.onstop=()=>{saveRecordedTake(state).catch(error=>note(error.message || 'Could not save the recorded take.'));};
+    await engine.play(state.at,{onStart:at=>startRecordingCapture(state,at)});
+    if (recorder===state && !playback.playing && !state.started) startRecordingCapture(state,state.at);
   } catch(error) {
     if(recorder) endRecordingState(recorder);
     else stream?.getTracks().forEach(track=>track.stop());
@@ -1274,6 +1453,21 @@ async function getVideoAudio(video) {
   try {return await task;}
   finally {if(videoAudioTasks.get(video.id)===task)videoAudioTasks.delete(video.id);}
 }
+async function syncVideoAudioItem(id,owner,skipped) {
+  if (project.id!==owner) return false;
+  const video=assets.get(id);
+  if (video?.kind!=='video' || video.source!=='cloud') return true;
+  if (video.audioId && project.mediaIds.includes(video.audioId)) return true;
+  if (failedVideoAudio.has(id)) {skipped.push(video.name);return true;}
+  $('audio-link-state').textContent='Preparing video audio…';
+  try {
+    const audio=await getVideoAudio(video);
+    if (project.id===owner && project.mediaIds.includes(id) && !project.mediaIds.includes(audio.id)) {
+      includeMedia(project,[audio.id]);markDirty();render();
+    }
+  } catch(error) {failedVideoAudio.set(id,error.message);skipped.push(video.name);}
+  return true;
+}
 async function syncProjectVideoAudio(ids=project.mediaIds) {
   const owner=project.id;
   if (videoAudioJob?.owner===owner) {
@@ -1284,20 +1478,7 @@ async function syncProjectVideoAudio(ids=project.mediaIds) {
   videoAudioJob=job;
   job.promise=(async()=>{
     const skipped=[];
-    for (const id of job.ids) {
-      if (project.id!==owner) return;
-      const video=assets.get(id);
-      if (video?.kind!=='video' || video.source!=='cloud') continue;
-      if (video.audioId && project.mediaIds.includes(video.audioId)) continue;
-      if (failedVideoAudio.has(id)) {skipped.push(video.name);continue;}
-      $('audio-link-state').textContent='Preparing video audio…';
-      try {
-        const audio=await getVideoAudio(video);
-        if (project.id===owner && project.mediaIds.includes(id) && !project.mediaIds.includes(audio.id)) {
-          includeMedia(project,[audio.id]);markDirty();render();
-        }
-      } catch(error) {failedVideoAudio.set(id,error.message);skipped.push(video.name);}
-    }
+    for (const id of job.ids) if (!await syncVideoAudioItem(id,owner,skipped)) return;
     if (project.id===owner) $('audio-link-state').textContent=skipped.length?'Audio could not be read from '+skipped.join(', ')+'.':'';
   })();
   try {await job.promise;}
@@ -1346,24 +1527,45 @@ function setProgramLoop(enabled,range=null) {
   $('loop').setAttribute('aria-pressed',loop);
   publishTransport('clock',true);
 }
+function receiveAudioRange(data) {
+  const ids=value=>new Set(Array.isArray(value)?value.slice(0,20000).filter(id=>typeof id==='string'&&id.length<=100):[]);
+  const prior=programEnd();
+  audioTimelineEnd=Number.isFinite(data.duration)?clamp(data.duration,0,86400):0;
+  audioLinkedSources=ids(data.sourceClipIds);
+  audioLinkedClips=ids(data.radioClipIds);
+  alignAudioMonitor();
+  const restored=deferredAudioPosition;
+  deferredAudioPosition=null;
+  if (!source && !playback.playing && !waiting && (restored!==null || time>programEnd())) {
+    engine.seek(clamp(restored??time,0,programEnd()));
+  }
+  if (programEnd()!==prior) {renderTimeline();renderMonitor();}
+  publishTransport('clock',true);
+}
+function receiveAudioCommand(data) {
+  switch (data.action) {
+    case 'seek':
+      if (Number.isFinite(data.time)) seek(data.time);
+      break;
+    case 'play':
+      showProgram();
+      if (!waiting && !playback.playing) {primeClassicTransport();void play(time);}
+      else publishTransport('clock',true);
+      break;
+    case 'pause': showProgram();pauseMonitor();break;
+    case 'stop': seek(0,'program',false);break;
+    case 'loop': {
+      const request=data.loop || data;
+      const start=Number.isFinite(request.start)?clamp(request.start,0,programEnd()):0;
+      const end=Number.isFinite(request.end)?clamp(request.end,0,programEnd()):programEnd();
+      setProgramLoop(request.enabled===true,end-start>.05?{start,end}:null);
+      break;
+    }
+  }
+}
 function receiveAudioTransport(data) {
   if (data.projectId!==project.id) return;
-  if (data.action==='range') {
-    const ids=value=>new Set(Array.isArray(value)?value.slice(0,20000).filter(id=>typeof id==='string'&&id.length<=100):[]);
-    const prior=programEnd();
-    audioTimelineEnd=Number.isFinite(data.duration)?clamp(data.duration,0,86400):0;
-    audioLinkedSources=ids(data.sourceClipIds);
-    audioLinkedClips=ids(data.radioClipIds);
-    alignAudioMonitor();
-    const restored=deferredAudioPosition;
-    deferredAudioPosition=null;
-    if (!source && !playback.playing && !waiting && (restored!==null || time>programEnd())) {
-      engine.seek(clamp(restored??time,0,programEnd()));
-    }
-    if (programEnd()!==prior) {renderTimeline();renderMonitor();}
-    publishTransport('clock',true);
-    return;
-  }
+  if (data.action==='range') {receiveAudioRange(data);return;}
   if (data.action==='audio-ready') {
     if (data.pass!=null && data.pass!==transportPass) return;
     audioMonitorReady=data.playing===true;
@@ -1372,25 +1574,7 @@ function receiveAudioTransport(data) {
   }
   if (recorder || openingMic || exportBusy || loading) {publishTransport('clock',true);return;}
   deferredAudioPosition=null;
-  if (data.action==='seek' && Number.isFinite(data.time)) {
-    seek(data.time);
-  } else if (data.action==='play') {
-    showProgram();
-    if (!waiting && !playback.playing) {
-      primeClassicTransport();
-      void play(time);
-    } else publishTransport('clock',true);
-  } else if (data.action==='pause') {
-    showProgram();
-    pauseMonitor();
-  } else if (data.action==='stop') {
-    seek(0,'program',false);
-  } else if (data.action==='loop') {
-    const request=data.loop || data;
-    const start=Number.isFinite(request.start)?clamp(request.start,0,programEnd()):0;
-    const end=Number.isFinite(request.end)?clamp(request.end,0,programEnd()):programEnd();
-    setProgramLoop(request.enabled===true,end-start>.05?{start,end}:null);
-  }
+  receiveAudioCommand(data);
 }
 const radio=createRadioVideoBridge({frame:$('audio-frame'),getProjectId:()=>project.id,
   onReady({projectId}) {
@@ -1416,7 +1600,6 @@ click('import',()=>{if(!recorder&&!exportBusy)$('media-file').click();});
 click('new-project',newDialog);
 click('duplicate',()=>{
   const next=copy(project);next.id=uuid();next.name=project.name.slice(0,90)+' · Copy';
-  next.tracks=next.tracks.map(withoutRadioLink);next.clips=next.clips.map(withoutRadioLink);
   void startProject(next,true,project.id);
 });
 click('reuse',reuseDialog);
@@ -1427,7 +1610,7 @@ click('save',()=>void saveWorkspace());
 click('export',()=>{
   showProgram();engine.pause();
   openProductionExport({ui,project,trackId:selectedTrack,engine,assets,dialog,close,pitchResult,
-    setBusy:busy=>{exportBusy=busy;renderTransport();},
+    setBusy:busy=>{exportBusy=busy;if (busy) { error=''; } renderTransport();},
     onProjectUpdate:patch=>modify(()=>{Object.assign(project,patch);})});
 });
 click('program',showProgram);
@@ -1551,7 +1734,8 @@ for (const item of await getPending()) {
   pending.set(asset.id,asset);assets.set(asset.id,asset);
 }
 const projectId=new URL(location.href).searchParams.get('project');
-await Promise.allSettled([refreshAssets().catch(error=>note(error.message)),refreshProjects(),
+await refreshAssets().catch(error=>note(error.message));
+await Promise.allSettled([refreshProjects(),
   projectId && /^[a-zA-Z0-9_-]{1,100}$/.test(projectId) ? openProject(projectId,{initial:true}) : Promise.resolve()]);
 dockStarted=true;
 radio.activate(project.id);

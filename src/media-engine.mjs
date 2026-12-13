@@ -89,12 +89,12 @@ function makeVideoTrack(surface, fps) {
             timestamp: Math.round(performance.now() * 1000),
             duration: Math.round(1000000 / fps),
           });
-          void writer.write(frame).then(() => { sent += 1; }, (cause) => {
+          writer.write(frame).then(() => { sent += 1; }, (cause) => {
             error = new VideoEncoderError(cause);
           }).finally(() => frame.close());
         },
         close() {
-          void writer.close().catch(() => {}).finally(() => writer.releaseLock());
+          writer.close().catch(() => {}).finally(() => writer.releaseLock());
         },
       };
     } catch {
@@ -336,7 +336,9 @@ function createPictureRenderer(canvas, suppliedVideo, onDecodeError, onBufferSta
 
     const isImage = clip.kind === 'image';
     const shared = !isImage && suppliedVideo && !suppliedOwner;
-    const element = isImage ? document.createElement('img') : shared ? suppliedVideo : makeVideo();
+    let element;
+    if (isImage) element = document.createElement('img');
+    else element = shared ? suppliedVideo : makeVideo();
     element.crossOrigin = 'anonymous';
     if (!isImage) {
       element.muted = true;
@@ -410,6 +412,30 @@ function createPictureRenderer(canvas, suppliedVideo, onDecodeError, onBufferSta
     decoder.frameTime = element.currentTime;
   }
 
+  function syncManualFrame(decoder, target, playing) {
+    const { element } = decoder;
+    if (!element.paused) element.pause();
+    if (element.readyState >= 2 && !element.seeking) {
+      rememberFrame(decoder);
+      decoder.hadFrame = true;
+    }
+    if (Math.abs(element.currentTime - target) > (playing ? 0.024 : 0.012) && !element.seeking) {
+      element.currentTime = target;
+    }
+    return Boolean(decoder.frame);
+  }
+
+  function syncPlayingFrame(decoder, target, playing, rate) {
+    const { element } = decoder;
+    const tolerance = playing && !element.paused ? Math.max(0.065, 0.13 * rate) : 0.012;
+    if (Math.abs(element.currentTime - target) > tolerance && !element.seeking) element.currentTime = target;
+    if (decoder.wanted) requestPlay(decoder);
+    if (!decoder.wanted && !decoder.priming && !element.paused) element.pause();
+    const ready = element.readyState >= 2 && (playing || !element.seeking);
+    decoder.hadFrame ||= ready;
+    return ready;
+  }
+
   function sync(decoder, sourceTime, playing, rate) {
     const { element, isImage } = decoder;
     if (isImage) return element.complete && element.naturalWidth > 0;
@@ -420,26 +446,8 @@ function createPictureRenderer(canvas, suppliedVideo, onDecodeError, onBufferSta
     const atEnd = Number.isFinite(element.duration) && sourceTime >= element.duration - 0.015;
     const target = atEnd ? Math.max(0, element.duration - 0.015) : sourceTime;
     decoder.wanted = playing && !atEnd;
-    if (decoder.manual) {
-      if (!element.paused) element.pause();
-      if (element.readyState >= 2 && !element.seeking) {
-        rememberFrame(decoder);
-        decoder.hadFrame = true;
-      }
-      if (Math.abs(element.currentTime - target) > (playing ? 0.024 : 0.012) && !element.seeking) {
-        element.currentTime = target;
-      }
-      return Boolean(decoder.frame);
-    }
-    const tolerance = playing && !element.paused ? Math.max(0.065, 0.13 * rate) : 0.012;
-    if (Math.abs(element.currentTime - target) > tolerance && !element.seeking) {
-      element.currentTime = target;
-    }
-    if (decoder.wanted) requestPlay(decoder);
-    if (!decoder.wanted && !decoder.priming && !element.paused) element.pause();
-    const ready = element.readyState >= 2 && (playing || !element.seeking);
-    decoder.hadFrame ||= ready;
-    return ready;
+    if (decoder.manual) return syncManualFrame(decoder, target, playing);
+    return syncPlayingFrame(decoder, target, playing, rate);
   }
 
   function draw(decoder, clip, visual, opacity) {
@@ -488,6 +496,36 @@ function createPictureRenderer(canvas, suppliedVideo, onDecodeError, onBufferSta
     context.restore();
   }
 
+  function retryPictureDecoder(decoder) {
+    if (decoder.isImage || !(decoder.failed || decoder.element.error) || !decoder.hadFrame || decoder.retried) return;
+    decoder.retried = true;
+    decoder.manual = true;
+    decoder.failed = false;
+    decoder.element.load();
+  }
+
+  function collectPicture(clip, time, playing, state) {
+    const elapsed = time - clip.start;
+    if (elapsed < -1 || elapsed >= clip.duration + 0.4) return;
+    const decoder = load(clip);
+    if (!decoder) return;
+    state.retained.add(clip.id);
+    const isActive = elapsed >= 0 && elapsed < clip.duration;
+    retryPictureDecoder(decoder);
+    if (decoder.failed || decoder.element.error) {
+      const message = 'This browser could not play ' + (clip.asset?.name ?? 'a source picture') + '.';
+      state.decodeError ??= message;
+      if (isActive) state.activeError ??= message;
+      return;
+    }
+    const ready = sync(decoder, clip.in + clamp(elapsed, 0, clip.duration) * clip.rate, playing && isActive, clip.rate);
+    if (!ready && isActive) state.waitingForFrame = true;
+    if (ready && isActive) {
+      const visual = clip.animation ? valuesAt(clip.animation, elapsed) : clip;
+      state.visible.push({ clip, decoder, visual, opacity: envelope(clip, elapsed) * visual.opacity });
+    }
+  }
+
   function render(frame) {
     if (destroyed || !context || !layer) return;
     lastFrame = frame;
@@ -496,37 +534,9 @@ function createPictureRenderer(canvas, suppliedVideo, onDecodeError, onBufferSta
       scratch.width = canvas.width;
       scratch.height = canvas.height;
     }
-    const retained = new Set();
-    const visible = [];
-    let decodeError = null;
-    let activeError = null;
-    let waitingForFrame = false;
-    for (const clip of picture) {
-      const elapsed = time - clip.start;
-      if (elapsed < -1 || elapsed >= clip.duration + 0.4) continue;
-      const decoder = load(clip);
-      if (!decoder) continue;
-      retained.add(clip.id);
-      const isActive = elapsed >= 0 && elapsed < clip.duration;
-      if (!decoder.isImage && (decoder.failed || decoder.element.error) && decoder.hadFrame && !decoder.retried) {
-        decoder.retried = true;
-        decoder.manual = true;
-        decoder.failed = false;
-        decoder.element.load();
-      }
-      if (decoder.failed || decoder.element.error) {
-        const message = 'This browser could not play ' + (clip.asset?.name ?? 'a source picture') + '.';
-        decodeError ??= message;
-        if (isActive) activeError ??= message;
-        continue;
-      }
-      const ready = sync(decoder, clip.in + clamp(elapsed, 0, clip.duration) * clip.rate, playing && isActive, clip.rate);
-      if (!ready && isActive) waitingForFrame = true;
-      if (ready && isActive) {
-        const visual = clip.animation ? valuesAt(clip.animation, elapsed) : clip;
-        visible.push({ clip, decoder, visual, opacity: envelope(clip, elapsed) * visual.opacity });
-      }
-    }
+    const state = { retained:new Set(), visible:[], decodeError:null, activeError:null, waitingForFrame:false };
+    for (const clip of picture) collectPicture(clip, time, playing, state);
+    const { retained, visible, decodeError, activeError, waitingForFrame } = state;
     for (const [id, decoder] of decoders) {
       if (!retained.has(id)) release(id, decoder);
     }
@@ -667,6 +677,33 @@ function makeMixer(context, destination, monitorExclusions) {
     return node;
   }
 
+  function reverbEffect(input, effect, intensity) {
+    const output = volume(1);
+    const dry = volume(1 - intensity * 0.31);
+    const wet = volume(intensity * (effect === 'hall' ? 0.82 : 0.57));
+    const reverb = retain(context.createConvolver());
+    reverb.buffer = makeImpulse(context, effect === 'hall' ? 2.8 : 0.42);
+    input.connect(dry).connect(output);
+    filter(input, 'lowpass', effect === 'hall' ? 5700 : 7100).connect(reverb).connect(wet).connect(output);
+    return output;
+  }
+
+  function echoEffect(input, effect, intensity) {
+    const wide = effect === 'echo';
+    const output = volume(1);
+    const dry = volume(1 - intensity * 0.19);
+    const wet = volume(intensity * (wide ? 0.56 : 0.36));
+    const feedback = volume(intensity * (wide ? 0.46 : 0.16));
+    const delay = retain(context.createDelay(1));
+    delay.delayTime.value = wide ? 0.31 : 0.094;
+    input.connect(dry).connect(output);
+    input.connect(delay);
+    filter(delay, 'lowpass', wide ? 3900 : 5500).connect(wet);
+    delay.connect(feedback).connect(delay);
+    pan(wet, wide ? 0.42 : 0).connect(output);
+    return output;
+  }
+
   function applyEffect(input, { effect, intensity }) {
     if (!intensity || !effect || effect === 'dry') return input;
     switch (effect) {
@@ -686,32 +723,9 @@ function makeMixer(context, destination, monitorExclusions) {
       case 'sub-impact':
         return filter(filter(input, 'lowshelf', 115, 10 * intensity), 'lowpass', mix(17500, 3400, intensity));
       case 'room':
-      case 'hall': {
-        const output = volume(1);
-        const dry = volume(1 - intensity * 0.31);
-        const wet = volume(intensity * (effect === 'hall' ? 0.82 : 0.57));
-        const reverb = retain(context.createConvolver());
-        reverb.buffer = makeImpulse(context, effect === 'hall' ? 2.8 : 0.42);
-        input.connect(dry).connect(output);
-        filter(input, 'lowpass', effect === 'hall' ? 5700 : 7100).connect(reverb).connect(wet).connect(output);
-        return output;
-      }
+      case 'hall': return reverbEffect(input, effect, intensity);
       case 'slapback':
-      case 'echo': {
-        const wide = effect === 'echo';
-        const output = volume(1);
-        const dry = volume(1 - intensity * 0.19);
-        const wet = volume(intensity * (wide ? 0.56 : 0.36));
-        const feedback = volume(intensity * (wide ? 0.46 : 0.16));
-        const delay = retain(context.createDelay(1));
-        delay.delayTime.value = wide ? 0.31 : 0.094;
-        input.connect(dry).connect(output);
-        input.connect(delay);
-        filter(delay, 'lowpass', wide ? 3900 : 5500).connect(wet);
-        delay.connect(feedback).connect(delay);
-        pan(wet, wide ? 0.42 : 0).connect(output);
-        return output;
-      }
+      case 'echo': return echoEffect(input, effect, intensity);
       default:
         return input;
     }
@@ -827,13 +841,14 @@ function createStreamingDeck(context, onError) {
     const node = context.createMediaElementSource(element);
     const source = { element, node, url, priming: false, pending: false, wanted: false,
       disconnect: null, failed: false };
-    element.addEventListener('error', () => {
-      if (sources.get(clip.id) !== source || source.failed) return;
+    source.fail = (error) => {
+      if (error?.name === 'AbortError' || sources.get(clip.id) !== source || source.failed) return;
       source.failed = true;
-      if (clip.kind === 'audio' || clip.asset?.hasAudio === true) {
+      if (clip.kind === 'audio' || clip.asset?.hasAudio === true || clip.asset?.audioId || clip.asset?.audioUrl) {
         onError?.('Could not stream audio from ' + (clip.asset?.name || 'this file') + '.');
       }
-    });
+    };
+    element.addEventListener('error', source.fail);
     sources.set(clip.id, source);
     element.src = url;
     return source;
@@ -854,9 +869,7 @@ function createStreamingDeck(context, onError) {
     source.priming = priming;
     Promise.resolve(source.element.play()).then(() => {
       if (!source.wanted) source.element.pause();
-    }, (error) => {
-      if (error?.name !== 'AbortError') source.failed = true;
-    }).finally(() => {
+    }, source.fail).finally(() => {
       source.pending = false;
       source.priming = false;
     });
@@ -870,27 +883,29 @@ function createStreamingDeck(context, onError) {
     }
   }
 
+  function advanceSource(clip, time, playing, mixer, scheduledTime, current) {
+    const elapsed = time - clip.start;
+    if (elapsed < -2 || elapsed >= clip.duration) return;
+    const source = stage(clip);
+    if (!source) return;
+    current.add(clip.id);
+    if (source.failed) return;
+    if (!source.disconnect) source.disconnect = mixer.connectStream(clip, source.node, time, scheduledTime);
+    const { element } = source;
+    const target = clip.in + Math.max(0, elapsed) * clip.rate;
+    const atEnd = Number.isFinite(element.duration) && target >= element.duration - 0.01;
+    source.wanted = playing && elapsed >= 0 && !atEnd;
+    if (element.readyState && !element.seeking
+        && Math.abs(element.currentTime - target) > (element.paused ? 0.015 : Math.max(0.06, 0.12 * clip.rate))) {
+      element.currentTime = atEnd ? Math.max(0, element.duration - 0.01) : target;
+    }
+    if (source.wanted) request(source);
+    else if (!source.priming && !element.paused) element.pause();
+  }
+
   function advance(clips, time, playing, mixer, scheduledTime) {
     const current = new Set();
-    for (const clip of clips) {
-      const elapsed = time - clip.start;
-      if (elapsed < -2 || elapsed >= clip.duration) continue;
-      const source = stage(clip);
-      if (!source) continue;
-      current.add(clip.id);
-      if (source.failed) continue;
-      if (!source.disconnect) source.disconnect = mixer.connectStream(clip, source.node, time, scheduledTime);
-      const { element } = source;
-      const target = clip.in + Math.max(0, elapsed) * clip.rate;
-      const atEnd = Number.isFinite(element.duration) && target >= element.duration - 0.01;
-      source.wanted = playing && elapsed >= 0 && !atEnd;
-      if (element.readyState && !element.seeking
-          && Math.abs(element.currentTime - target) > (element.paused ? 0.015 : Math.max(0.06, 0.12 * clip.rate))) {
-        element.currentTime = atEnd ? Math.max(0, element.duration - 0.01) : target;
-      }
-      if (source.wanted) request(source);
-      else if (!source.priming && !element.paused) element.pause();
-    }
+    for (const clip of clips) advanceSource(clip, time, playing, mixer, scheduledTime, current);
     for (const [id, source] of sources) {
       if (!current.has(id)) remove(id, source);
     }
@@ -1073,7 +1088,7 @@ export function createMediaEngine({
     for (const clip of active.buffered) {
       if (clip.start > time + 3 || clip.start + clip.duration <= time || active.queued.has(clip.id)) continue;
       active.queued.add(clip.id);
-      void decode(clip).then((buffer) => {
+      decode(clip).then((buffer) => {
         if (transport !== active || destroyed) return;
         const at = Math.max(context.currentTime + 0.01, active.clockStart);
         mixer.schedule(clip, buffer, active.from + at - active.clockStart, at);
@@ -1147,7 +1162,7 @@ export function createMediaEngine({
       const first = buffered.filter((clip) => clip.start <= from + 0.5 && clip.start + clip.duration > from);
       const preroll = new Promise((resolve) => {
         const limit = setTimeout(resolve, 550);
-        void prepareAudio(first, (message) => {
+        prepareAudio(first, (message) => {
           if (generation === pending) reportWarning(message);
         }).finally(() => { clearTimeout(limit); resolve(); });
       });
