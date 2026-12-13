@@ -53,8 +53,11 @@ function assetsActions(ui, asset, clip, { onPrepare, onPitch, onExtract }) {
 
 function drawAsset(ui, node, asset, actions) {
   node.append(ui.el('strong', 'selection', asset.name || 'Media'));
-  const details = [asset.kind === 'video' ? 'Video' : asset.kind === 'audio' ? 'Audio'
-    : asset.kind === 'image' ? 'Image' : 'Reference file'];
+  let kind = 'Reference file';
+  if (asset.kind === 'video') kind = 'Video';
+  else if (asset.kind === 'audio') kind = 'Audio';
+  else if (asset.kind === 'image') kind = 'Image';
+  const details = [kind];
   if (Number.isFinite(asset.duration) && asset.duration > 0) details.push(formatTime(asset.duration));
   node.append(ui.el('small', 'muted', details.join(' · ')));
   const tools = assetsActions(ui, asset, null, actions);
@@ -106,7 +109,9 @@ function clipTiming(ui, clip, asset, onClip) {
   const duration = Math.max(0, numberOr(clip.duration, 0));
   const rate = clamp(numberOr(clip.rate, 1), .25, 4);
   const still = asset?.kind === 'image';
-  const limit = still ? maxTime : (asset?.duration > 0 ? asset.duration : sourceIn + duration * rate);
+  let limit = sourceIn + duration * rate;
+  if (still) limit = maxTime;
+  else if (asset?.duration > 0) limit = asset.duration;
   const minLength = Math.min(unit, duration || unit);
   const available = (offset, speed) => Math.min(maxTime, Math.max(0, (limit - offset) / speed));
   const boundedLength = (length, offset, speed) => {

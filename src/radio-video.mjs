@@ -23,7 +23,9 @@ function takeForAudio(clip, assetId, offset, duration) {
 export async function tracksForAudio({project,assets,clipId,trackId,assetId,sourceRange,playhead,resolveVideoAudio,onMissing}) {
   const clip=project.clips.find(item=>item.id===clipId);
   const selectedTrack=!clip && !assetId ? project.tracks.find(item=>item.id===trackId) : null;
-  const sources=clip?[clip]:selectedTrack?project.clips.filter(item=>item.trackId===selectedTrack.id):[];
+  let sources=[];
+  if (clip) sources=[clip];
+  else if (selectedTrack) sources=project.clips.filter(item=>item.trackId===selectedTrack.id);
   let fallbackTrack;
   if (!sources.length && assetId) {
     const asset=assets.get(assetId);
@@ -95,7 +97,7 @@ export function audioToVideo(project,assets,payload) {
       const nativeTrackId=validId(incoming?.id)?incoming.id:'legacy-track-'+trackIndex;
       const clips=rows(incoming?.clips).slice(0,1500).flatMap((clip,clipIndex)=>{
         const asset=assets.get(clip?.assetId);
-        if (!playableAudio(asset)) {if (validId(clip?.assetId)) missing.add(clip.name || clip.assetId);return [];}
+        if (!playableAudio(asset)) {if (validId(clip?.assetId)) { missing.add(clip.name || clip.assetId); } return [];}
         const settings=arrangementClip(clip,asset);
         if (!settings) return [];
         const linkedSource=validId(clip.linkedId) && next.clips.find(item=>item.id===clip.linkedId &&

@@ -47,9 +47,18 @@ const ranged = await request(assetPath, { headers: { Range: "bytes=2-4" } });
 assert.equal(ranged.status, 206);
 assert.equal(ranged.headers.get("Content-Range"), "bytes 2-4/10");
 assert.equal(await ranged.text(), "234");
+const suffixRange = await request(assetPath, { headers: { Range: "bytes=-3" } });
+assert.equal(suffixRange.status, 206);
+assert.equal(suffixRange.headers.get("Content-Range"), "bytes 7-9/10");
+assert.equal(await suffixRange.text(), "789");
+const openRange = await request(assetPath, { method: "HEAD", headers: { Range: "bytes=4-" } });
+assert.equal(openRange.status, 206);
+assert.equal(openRange.headers.get("Content-Range"), "bytes 4-9/10");
+assert.equal(openRange.headers.get("Content-Length"), "6");
 const invalidRange = await request(assetPath, { headers: { Range: "bytes=99-100" } });
 assert.equal(invalidRange.status, 416);
 assert.equal(invalidRange.headers.get("Content-Range"), "bytes */10");
+assert.equal((await request(assetPath, { headers: { Range: "bytes=0-1,4-5" } })).status, 416);
 
 const projectId = `qa-${randomUUID()}`;
 const projectPath = `/api/projects/${projectId}`;

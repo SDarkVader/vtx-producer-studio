@@ -336,7 +336,9 @@ function createPictureRenderer(canvas, suppliedVideo, onDecodeError, onBufferSta
 
     const isImage = clip.kind === 'image';
     const shared = !isImage && suppliedVideo && !suppliedOwner;
-    const element = isImage ? document.createElement('img') : shared ? suppliedVideo : makeVideo();
+    let element;
+    if (isImage) element = document.createElement('img');
+    else element = shared ? suppliedVideo : makeVideo();
     element.crossOrigin = 'anonymous';
     if (!isImage) {
       element.muted = true;

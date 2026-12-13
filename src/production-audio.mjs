@@ -139,7 +139,9 @@ function paintStrikes(output, recipe, preset, duration, intensity, tone, noise) 
     const pitch = fundamental * (.78 + tone * .47) * (.83 + noise() * .36);
     const brightness = coefficient(gritCut * (.74 + tone * .58) * (.72 + noise() * .46));
     const weight = (.59 + noise() * .40) * (.42 + .58 * intensity);
-    const pan = isStep ? (event % 2 ? .60 : 1.14) : .63 + noise() * .50;
+    let pan;
+    if (isStep) pan = event % 2 ? .60 : 1.14;
+    else pan = .63 + noise() * .50;
     const phase = noise() * twoPi;
     const angle = pitch * twoPi / sampleRate;
     const decayRate = Math.exp(-room / tail);
@@ -272,7 +274,9 @@ async function decodeFresh(source) {
 }
 
 function decodeSource(source) {
-  const cache = source instanceof Blob ? fileDecodes : typeof source === 'string' ? urlDecodes : null;
+  let cache = null;
+  if (source instanceof Blob) cache = fileDecodes;
+  else if (typeof source === 'string') cache = urlDecodes;
   if (!cache) return decodeFresh(source);
   if (cache.has(source)) return cache.get(source);
   const pending = decodeFresh(source);
@@ -373,8 +377,9 @@ export async function prepareAudio(source, options = {}) {
   if (highPass > 0 && lowPass > 0 && highPass >= lowPass) throw new Error('The high-pass cutoff must be below the low-pass cutoff.');
   const noiseGate = options.noiseGate == null || options.noiseGate === false
     ? null : option(options.noiseGate, null, -84, -6, 'Noise gate');
-  const normalize = options.normalize === true ? -1 : options.normalize === false || options.normalize == null
-    ? null : option(options.normalize, null, -24, 0, 'Normalization target');
+  let normalize = null;
+  if (options.normalize === true) normalize = -1;
+  else if (options.normalize !== false && options.normalize != null) normalize = option(options.normalize, null, -24, 0, 'Normalization target');
   if (options.reverse != null && typeof options.reverse !== 'boolean') throw new TypeError('Reverse must be on or off.');
   const filename = outputName(options.name, 'Prepared audio');
 

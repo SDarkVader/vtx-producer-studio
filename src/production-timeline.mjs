@@ -83,7 +83,8 @@ function dragPointer(element, initial, onMove, onFinish, onCancel = () => {}) {
 function createRuler(ui, scale, step, markers, onSeek, onCue) {
   const ruler = ui.el('div', 'ruler');
   const lane = ui.el('div', 'ruler-lane');
-  const digits = step < 1 ? step < .1 ? 2 : 1 : 0;
+  let digits = 0;
+  if (step < 1) digits = step < .1 ? 2 : 1;
   for (let tick = 0; tick * step < scale; tick += 1) {
     const value = ms(tick * step);
     const label = ui.el('span', 'tick', clock(value, digits));
@@ -132,10 +133,12 @@ function trimRange(clip, edge, rawTime, sourceLength) {
 function dragClip({ event, node, lane, clip, asset, scale, points, snap, lanes, onSelectClip, onEditClip }) {
   if (event.isPrimary === false || event.button !== 0) return;
   const edge = event.target.closest('.edge');
-  const trimming = edge ? (edge.classList.contains('right') ? 'right' : 'left') : null;
+  let trimming = null;
+  if (edge) trimming = edge.classList.contains('right') ? 'right' : 'left';
   const bounds = lane.getBoundingClientRect();
   if (!bounds.width) return;
-  const kind = asset?.kind === 'audio' ? 'audio' : asset ? 'video' : lane.dataset.kind;
+  let kind = lane.dataset.kind;
+  if (asset) kind = asset.kind === 'audio' ? 'audio' : 'video';
   const length = kind === 'video' && asset?.kind === 'image' ? Infinity : positive(asset?.duration) || Infinity;
   const excludeSelf = points.filter(point => point.clip !== clip.id).map(point => point.time);
   const wasSelected = node.dataset.selected;
@@ -229,7 +232,10 @@ export function drawTimeline({ project, assets, selectedTrack, selectedClip, tim
     const icon=ui.button((onlyVideo?'V':'A')+' ▾',event=>onTrackControls?.(track.id,event.currentTarget),{title:`Mixer controls for ${track.name}`});
     icon.className='track-icon';
     icon.setAttribute('aria-controls','track-menu');
-    icon.dataset.isolate=track.audioSolo || track.solo?'solo':track.audioMuted || track.muted?'mute':'';
+    let isolation = '';
+    if (track.audioSolo || track.solo) isolation = 'solo';
+    else if (track.audioMuted || track.muted) isolation = 'mute';
+    icon.dataset.isolate = isolation;
     const label=ui.button(track.name,()=>onSelectTrack?.(track.id),{title:`Select ${track.name}`});
     label.className='track-label';
     const names=[...new Set(byTrack.get(track.id).map(clip=>assets?.get(clip.assetId)?.name || clip.sourceName).filter(Boolean))];

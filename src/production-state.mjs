@@ -32,7 +32,9 @@ export function makeProject(name = 'Untitled project') {
 }
 
 export function includeMedia(project, ids) {
-  const requested = typeof ids === 'string' ? [ids] : ids?.[Symbol.iterator] ? ids : [];
+  let requested = [];
+  if (typeof ids === 'string') requested = [ids];
+  else if (ids?.[Symbol.iterator]) requested = ids;
   project.mediaIds = [...new Set([...list(project.mediaIds), ...requested].filter(validId))];
   return project.mediaIds;
 }
@@ -48,6 +50,19 @@ export function occupiedRange(project, trackId, start, duration, excludeId = nul
   const from = toMillis(start), end = toMillis(start + duration);
   return list(project?.clips).some(clip => clip.id !== excludeId && clip.trackId === trackId &&
     toMillis(clip.start) < end && toMillis(clip.start + clip.duration) > from);
+}
+
+// A selected compatible track is an explicit destination: do not quietly move
+// the source to another lane when that range is already occupied.
+export function placementTarget(project, kind, start, duration, preferredId = null, requirePreferred = false) {
+  const tracks = list(project?.tracks);
+  const preferred = tracks.find(track => track.id === preferredId);
+  if (requirePreferred && preferred?.kind !== kind) return { error: 'incompatible' };
+  if (preferred?.kind === kind) {
+    if (occupiedRange(project, preferred.id, start, duration)) return { error: 'occupied' };
+    return { track: preferred };
+  }
+  return { track: tracks.find(track => track.kind === kind && !occupiedRange(project, track.id, start, duration)) || null };
 }
 
 export function makeTrack(project, kind, name) {
@@ -95,9 +110,11 @@ function classicState(data) {
 
 function normalizeFilm(data, id) {
   const saved = clone(data);
+  let projectId = id;
+  if (!validId(projectId)) projectId = validId(saved.id) ? saved.id : uid();
   const project = {
     ...saved,
-    id: validId(id) ? id : validId(saved.id) ? saved.id : uid(),
+    id: projectId,
     name: label(saved.name, 'Untitled project'),
     notes: typeof saved.notes === 'string' ? saved.notes : '',
     descriptUrl: safeLink(saved.descriptUrl),

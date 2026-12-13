@@ -21,12 +21,13 @@ function assetFor(object) {
 }
 
 function byteRange(value, size) {
-  if (!value) return null;
+  if (!value) return {valid:true, range:null};
   const match = /^bytes=(\d*)-(\d*)$/.exec(value);
-  if (!match || (!match[1] && !match[2]) || !size) return false;
+  if (!match || (!match[1] && !match[2]) || !size) return {valid:false, range:null};
   const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
   const end = match[1] && match[2] ? Math.min(size - 1, Number(match[2])) : size - 1;
-  return Number.isSafeInteger(start) && start <= end ? {offset:start, length:end - start + 1} : false;
+  if (!Number.isSafeInteger(start) || start > end) return {valid:false, range:null};
+  return {valid:true, range:{offset:start, length:end - start + 1}};
 }
 
 async function readAsset(request, bucket, id) {
@@ -34,8 +35,9 @@ async function readAsset(request, bucket, id) {
   const object = await bucket.head(key);
   if (!object) return failure('Media file not found.', 404);
   const asset = assetFor(object);
-  const range = byteRange(request.headers.get('Range'), asset.size);
-  if (range === false) return new Response(null, {status:416, headers:{'Content-Range':'bytes */' + asset.size}});
+  const parsedRange = byteRange(request.headers.get('Range'), asset.size);
+  if (!parsedRange.valid) return new Response(null, {status:416, headers:{'Content-Range':'bytes */' + asset.size}});
+  const range = parsedRange.range;
   const headers = new Headers({'Content-Type':asset.type,'Accept-Ranges':'bytes','X-Content-Type-Options':'nosniff',
     'Content-Length':range?.length ?? asset.size,'Cache-Control':'private, no-cache','ETag':object.customMetadata?.dataEtag || object.httpEtag});
   if (asset.kind === 'document' || asset.type === 'image/svg+xml') {
@@ -85,7 +87,8 @@ async function uploadAsset(request, bucket, id) {
   if (!body) return failure('The file length did not match the upload.', 400);
   const object = await bucket.put(keyFor(id), body, {onlyIf:{etagDoesNotMatch:'*'}, ...options});
   const asset = object || await bucket.head(keyFor(id));
-  return asset ? json({asset:assetFor(asset)}, object ? 201 : 200) : failure('Retry this upload.', 409);
+  if (!asset) return failure('Retry this upload.', 409);
+  return json({asset:assetFor(asset)}, object ? 201 : 200);
 }
 
 function matchingAsset(object, options, size) {

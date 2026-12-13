@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { makeClip, makeProject, makeTrack, occupiedRange, splitClip, removeFromBin } from '../src/production-state.mjs';
+import { makeClip, makeProject, makeTrack, occupiedRange, placementTarget, splitClip, removeFromBin } from '../src/production-state.mjs';
 
 const project = makeProject('Timeline check');
 const video = { id: 'picture', kind: 'video', duration: 12 };
@@ -18,6 +18,11 @@ assert.equal(occupiedRange(project, v1.id, 7.999, 2), true);
 assert.equal(occupiedRange(project, v2.id, 3, 1), false);
 assert.equal(occupiedRange(project, v1.id, 3, 1, picture.id), false);
 assert.equal(occupiedRange(project, a1.id, 3, 1), true);
+assert.equal(placementTarget(project, 'video', 3, 1, v1.id).error, 'occupied');
+assert.equal(placementTarget(project, 'video', 3, 1).track.id, v2.id);
+assert.equal(placementTarget(project, 'video', 8, 1, v1.id).track.id, v1.id);
+assert.equal(placementTarget(project, 'audio', 3, 1, v1.id, true).error, 'incompatible');
+assert.equal(placementTarget(project, 'audio', 3, 1, v1.id).track, null);
 const parts = splitClip(project, picture.id, 5);
 assert.equal(parts.left.start, 2);
 assert.equal(parts.left.duration, 3);
@@ -38,4 +43,8 @@ assert.ok(Math.abs(reversedParts.left.keyframes.at(-1).gain - 1 / 3) < .001);
 assert.equal(removeFromBin(project, video.id), false);
 project.clips = project.clips.filter(clip => clip.assetId !== video.id);
 assert.equal(project.mediaIds.includes(video.id), true);
+const names = makeProject('Track names');
+names.tracks.push(makeTrack(names, 'video'));
+names.tracks.push({ ...makeTrack(names, 'video'), name: 'Video 3' });
+assert.equal(makeTrack(names, 'video').name, 'Video 4');
 console.log('Timeline ranges, tracks, splitting and bin retention passed.');
