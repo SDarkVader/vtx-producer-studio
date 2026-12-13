@@ -20,7 +20,7 @@ function takeForAudio(clip, assetId, offset, duration) {
   };
 }
 
-export async function tracksForAudio({project,assets,clipId,trackId,assetId,sourceRange,playhead,resolveVideoAudio,onMissing}) {
+function selectAudioSources({project,assets,clipId,trackId,assetId,sourceRange,playhead}) {
   const clip=project.clips.find(item=>item.id===clipId);
   const selectedTrack=!clip && !assetId ? project.tracks.find(item=>item.id===trackId) : null;
   let sources=[];
@@ -39,32 +39,45 @@ export async function tracksForAudio({project,assets,clipId,trackId,assetId,sour
         trackId:fallbackTrack.id,assetId,start,in:offset,duration,gain:1,rate:1});
     }
   }
+  return {sources,fallbackTrack};
+}
+
+async function resolveAudioTake(item,asset,{resolveVideoAudio,onMissing}) {
+  const duration=number(item.duration);
+  if (duration<.02 || (!playableAudio(asset) && asset.kind!=='video')) return null;
+  const offset=Math.max(0,number(item.in));
+  let resolution={assetId:asset.id,offset};
+  if (!playableAudio(asset)) {
+    try {
+      resolution=await resolveVideoAudio?.(asset,{offset,duration:duration*bounded(item.rate,.25,4,1),clip:item});
+    } catch (error) {
+      if (error?.name==='AbortError') throw error;
+      onMissing?.(asset.name,error);
+      return null;
+    }
+  }
+  if (!validId(resolution?.assetId)) { onMissing?.(asset.name); return null; }
+  const take=takeForAudio(item,resolution.assetId,Math.max(0,number(resolution.offset,offset)),duration);
+  take.name=asset.name;
+  return take;
+}
+
+function audioTrackForVideo(track) {
+  return {id:track.id,sourceTrackId:track.id,nativeTrackId:track.radioTrackId,name:track.kind==='video'?track.name+' audio':track.name,
+    gain:decibels(number(track.gain,1)),pan:bounded(track.pan,-1,1),muted:!!track.muted,solo:!!track.solo,clips:[]};
+}
+
+export async function tracksForAudio({project,assets,clipId,trackId,assetId,sourceRange,playhead,resolveVideoAudio,onMissing}) {
+  const {sources,fallbackTrack}=selectAudioSources({project,assets,clipId,trackId,assetId,sourceRange,playhead});
   if (!sources.length) throw new Error('Select a clip, a track with audio, or a source in the Media Bin.');
   const byTrack=new Map();
   for (const item of sources) {
     const asset=assets.get(item.assetId);
     const track=project.tracks.find(entry=>entry.id===item.trackId) || fallbackTrack;
-    const duration=number(item.duration);
     if (!asset || !track) { onMissing?.(asset?.name || item.sourceName || item.assetId); continue; }
-    if (duration<.02 || (!playableAudio(asset) && asset.kind!=='video')) continue;
-    const offset=Math.max(0,number(item.in));
-    let resolution={assetId:asset.id,offset};
-    if (!playableAudio(asset)) {
-      try {
-        resolution=await resolveVideoAudio?.(asset,{offset,duration:duration*bounded(item.rate,.25,4,1),clip:item});
-      } catch (error) {
-        if (error?.name==='AbortError') throw error;
-        onMissing?.(asset.name,error);
-        continue;
-      }
-    }
-    if (!validId(resolution?.assetId)) { onMissing?.(asset.name); continue; }
-    const take=takeForAudio(item,resolution.assetId,Math.max(0,number(resolution.offset,offset)),duration);
-    take.name=asset.name;
-    if (!byTrack.has(track.id)) {
-      byTrack.set(track.id,{id:track.id,sourceTrackId:track.id,nativeTrackId:track.radioTrackId,name:track.kind==='video'?track.name+' audio':track.name,
-        gain:decibels(number(track.gain,1)),pan:bounded(track.pan,-1,1),muted:!!track.muted,solo:!!track.solo,clips:[]});
-    }
+    const take=await resolveAudioTake(item,asset,{resolveVideoAudio,onMissing});
+    if (!take) continue;
+    if (!byTrack.has(track.id)) byTrack.set(track.id,audioTrackForVideo(track));
     byTrack.get(track.id).clips.push(take);
   }
   if (!byTrack.size) throw new Error('The selection does not contain editable audio.');
@@ -83,6 +96,84 @@ function arrangementClip(clip, asset) {
     fadeOut:bounded(clip.fadeOut,0,span),rate,reverse:!!clip.reverse,muted:!!clip.muted};
 }
 
+function incomingArrangementClips(incoming, trackIndex, assets, project, missing) {
+  return rows(incoming?.clips).slice(0,1500).flatMap((clip,clipIndex)=>{
+    const asset=assets.get(clip?.assetId);
+    if (!playableAudio(asset)) {
+      if (validId(clip?.assetId)) missing.add(clip.name || clip.assetId);
+      return [];
+    }
+    const settings=arrangementClip(clip,asset);
+    if (!settings) return [];
+    const linkedSource=validId(clip.linkedId) && project.clips.find(item=>item.id===clip.linkedId &&
+      assets.get(item.assetId)?.kind==='video');
+    if (linkedSource) settings.audioSourceClipId=linkedSource.id;
+    return [{id:validId(clip.id)?clip.id:'legacy-clip-'+trackIndex+'-'+clipIndex,asset,settings}];
+  });
+}
+
+function returnedAudioTrack(project, incoming, nativeTrackId, result) {
+  let track=project.tracks.find(item=>item.kind==='audio' && item.radioTrackId===nativeTrackId);
+  const settings={name:typeof incoming.name==='string'&&incoming.name.trim()?incoming.name.trim().slice(0,100):null,
+    gain:linear(incoming.gain),pan:bounded(incoming.pan,-1,1),muted:!!incoming.muted,solo:!!incoming.solo};
+  const signature=JSON.stringify(settings);
+  if (!track) {
+    track=makeTrack(project,'audio',settings.name);
+    track.radioTrackId=nativeTrackId;
+    project.tracks.push(track);
+    result.tracksAdded++;
+  }
+  if (track.radioSignature!==signature) {
+    Object.assign(track,{...settings,name:settings.name||track.name,radioSignature:signature});
+    result.changed=true;
+  }
+  return track;
+}
+
+function replaceSourceAudio(project, clip, sourceClipId) {
+  if (!sourceClipId) return;
+  const paired=project.clips.find(item=>item.audioSourceClipId===sourceClipId);
+  const source=project.clips.find(item=>item.id===sourceClipId);
+  const video=project.tracks.find(track=>track.id===source.trackId);
+  if (paired) clip.audioMuted=Boolean(paired.audioMuted);
+  else {
+    clip.audioMuted=Boolean(source.audioMuted || source.muted || video?.audioMuted || video?.muted);
+    source.audioMuted=true;
+  }
+}
+
+function applyReturnedClip(project, entry, nativeTrackId, track, result, available) {
+  const {id,asset,settings}=entry;
+  available.add(asset.id);
+  const signature=JSON.stringify({trackId:nativeTrackId,...settings});
+  const existing=project.clips.find(clip=>clip.radioClipId===id &&
+    project.tracks.some(row=>row.id===clip.trackId && row.kind==='audio'));
+  if (existing) {
+    if (existing.radioSignature!==signature) {
+      Object.assign(existing,settings,{trackId:track.id,radioSignature:signature});
+      result.updated++;
+    }
+    return;
+  }
+  const clip=makeClip({...asset,duration:settings.in+settings.duration*settings.rate},track.id,settings.start,
+    {in:settings.in,duration:settings.duration});
+  Object.assign(clip,settings,{radioClipId:id,radioSignature:signature});
+  // Returned edits replace their source in the mix while retaining mute choices.
+  replaceSourceAudio(project,clip,settings.audioSourceClipId);
+  project.clips.push(clip);
+  result.added++;
+}
+
+function appendReturnedArrangement(project, assets, payload, result, available, missing) {
+  for (const [trackIndex,incoming] of rows(payload.tracks).slice(0,100).entries()) {
+    const nativeTrackId=validId(incoming?.id)?incoming.id:'legacy-track-'+trackIndex;
+    const clips=incomingArrangementClips(incoming,trackIndex,assets,project,missing);
+    if (!clips.length) continue;
+    const track=returnedAudioTrack(project,incoming,nativeTrackId,result);
+    for (const clip of clips) applyReturnedClip(project,clip,nativeTrackId,track,result,available);
+  }
+}
+
 export function audioToVideo(project,assets,payload) {
   const next=structuredClone(project);
   const missing=new Set(rows(payload?.missing).filter(name=>typeof name==='string'));
@@ -92,66 +183,7 @@ export function audioToVideo(project,assets,payload) {
     if (playableAudio(assets.get(id))) available.add(id);
     else missing.add(id);
   }
-  if (payload?.mode==='arrangement') {
-    for (const [trackIndex,incoming] of rows(payload.tracks).slice(0,100).entries()) {
-      const nativeTrackId=validId(incoming?.id)?incoming.id:'legacy-track-'+trackIndex;
-      const clips=rows(incoming?.clips).slice(0,1500).flatMap((clip,clipIndex)=>{
-        const asset=assets.get(clip?.assetId);
-        if (!playableAudio(asset)) {if (validId(clip?.assetId)) { missing.add(clip.name || clip.assetId); } return [];}
-        const settings=arrangementClip(clip,asset);
-        if (!settings) return [];
-        const linkedSource=validId(clip.linkedId) && next.clips.find(item=>item.id===clip.linkedId &&
-          assets.get(item.assetId)?.kind==='video');
-        if (linkedSource) settings.audioSourceClipId=linkedSource.id;
-        return [{id:validId(clip.id)?clip.id:'legacy-clip-'+trackIndex+'-'+clipIndex,asset,settings}];
-      });
-      if (!clips.length) continue;
-      let track=next.tracks.find(item=>item.kind==='audio' && item.radioTrackId===nativeTrackId);
-      const settings={name:typeof incoming.name==='string'&&incoming.name.trim()?incoming.name.trim().slice(0,100):null,
-        gain:linear(incoming.gain),pan:bounded(incoming.pan,-1,1),muted:!!incoming.muted,solo:!!incoming.solo};
-      const signature=JSON.stringify(settings);
-      if (!track) {
-        track=makeTrack(next,'audio',settings.name);
-        track.radioTrackId=nativeTrackId;
-        next.tracks.push(track);
-        result.tracksAdded++;
-      }
-      if (track.radioSignature!==signature) {
-        Object.assign(track,{...settings,name:settings.name||track.name,radioSignature:signature});
-        result.changed=true;
-      }
-      for (const {id,asset,settings} of clips) {
-        available.add(asset.id);
-        const signature=JSON.stringify({trackId:nativeTrackId,...settings});
-        const existing=next.clips.find(clip=>clip.radioClipId===id &&
-          next.tracks.some(row=>row.id===clip.trackId && row.kind==='audio'));
-        if (existing) {
-          if (existing.radioSignature!==signature) {
-            Object.assign(existing,settings,{trackId:track.id,radioSignature:signature});
-            result.updated++;
-          }
-          continue;
-        }
-        const clip=makeClip({...asset,duration:settings.in+settings.duration*settings.rate},track.id,settings.start,
-          {in:settings.in,duration:settings.duration});
-        Object.assign(clip,settings,{radioClipId:id,radioSignature:signature});
-        // A returned edit replaces its source in the mix. Keep existing mute choices
-        // on repeat transfers and leave the source available for Use source audio.
-        if (settings.audioSourceClipId) {
-          const paired = next.clips.find(c=>c.audioSourceClipId===settings.audioSourceClipId);
-          const source = next.clips.find(c=>c.id===settings.audioSourceClipId);
-          const video = next.tracks.find(t=>t.id===source.trackId);
-          if (paired) clip.audioMuted = Boolean(paired.audioMuted);
-          else {
-            clip.audioMuted = Boolean(source.audioMuted || source.muted || video?.audioMuted || video?.muted);
-            source.audioMuted = true;
-          }
-        }
-        next.clips.push(clip);
-        result.added++;
-      }
-    }
-  }
+  if (payload?.mode==='arrangement') appendReturnedArrangement(next,assets,payload,result,available,missing);
   result.assetIds=[...available];
   result.missing=[...missing];
   result.changed ||= !!(result.added || result.updated || result.tracksAdded ||
@@ -182,33 +214,38 @@ export function createRadioVideoBridge({frame,getProjectId,onHandoff,onCatalog,o
   function ping() {
     if (!closed && projectId && projectId===getProjectId()) post('vtx-classic:ping');
   }
+  function receiveReady(data) {
+    const instanceId=validId(data.instanceId)?data.instanceId:null;
+    if (connected) {
+      if (!instanceId || seenInstances.has(instanceId)) return;
+      const error=new Error('Audio reloaded during the operation. Try again.');
+      for (const request of requests.values()) request.reject(error);
+    }
+    if (instanceId) seenInstances.add(instanceId);
+    connected=true;
+    for (const waiter of waiters) waiter.resolve();
+    callback(onReady,data);
+  }
+  function receiveResult(data) {
+    const request=requests.get(data.requestId);
+    if (data.ok===true) request?.resolve(data);
+    else request?.reject(new Error(typeof data.error==='string'?data.error:'The audio operation failed.'));
+  }
   function receive(event) {
     const data=event.data;
     if (closed || event.origin!==origin || !frame.contentWindow || event.source!==frame.contentWindow ||
         !projectId || projectId!==getProjectId() || data?.projectId!==projectId) return;
-    if (data.type==='vtx-classic:ready') {
-      const instanceId=validId(data.instanceId)?data.instanceId:null;
-      if (connected) {
-        if (!instanceId || seenInstances.has(instanceId)) return;
-        const error=new Error('Audio reloaded during the operation. Try again.');
-        for (const request of requests.values()) request.reject(error);
-      }
-      if (instanceId) seenInstances.add(instanceId);
-      connected=true;
-      for (const waiter of waiters) waiter.resolve();
-      callback(onReady,data);
-    } else if (data.type==='vtx-classic:result') {
-      const request=requests.get(data.requestId);
-      if (data.ok===true) request?.resolve(data);
-      else request?.reject(new Error(typeof data.error==='string'?data.error:'The audio operation failed.'));
-    } else if (data.type==='vtx-classic:handoff' && ['assets','arrangement','mix'].includes(data.mode)) {
-      callback(onHandoff,{...data,assetIds:ids(data.assetIds)});
-    } else if (data.type==='vtx-classic:catalog') {
-      callback(onCatalog,{...data,assetIds:data.added===true?ids(data.assetIds):[]});
-    } else if (data.type==='vtx-classic:saved') {
-      callback(onSaved,data);
-    } else if (data.type==='vtx-classic:transport' && ['seek','play','pause','stop','range','audio-ready','loop'].includes(data.action)) {
-      callback(onTransport,data);
+    switch (data.type) {
+      case 'vtx-classic:ready': receiveReady(data); break;
+      case 'vtx-classic:result': receiveResult(data); break;
+      case 'vtx-classic:handoff':
+        if (['assets','arrangement','mix'].includes(data.mode)) callback(onHandoff,{...data,assetIds:ids(data.assetIds)});
+        break;
+      case 'vtx-classic:catalog': callback(onCatalog,{...data,assetIds:data.added===true?ids(data.assetIds):[]}); break;
+      case 'vtx-classic:saved': callback(onSaved,data); break;
+      case 'vtx-classic:transport':
+        if (['seek','play','pause','stop','range','audio-ready','loop'].includes(data.action)) callback(onTransport,data);
+        break;
     }
   }
   window.addEventListener('message',receive);
@@ -227,12 +264,16 @@ export function createRadioVideoBridge({frame,getProjectId,onHandoff,onCatalog,o
     projectId=null;
     frame.src='about:blank';
   }
+  function settle(action,timer,collection,key,value) {
+    clearTimeout(timer);
+    collection.delete(key);
+    action(value);
+  }
   function ready({timeout=20000}={}) {
     if (closed || !projectId || projectId!==getProjectId()) return Promise.reject(new Error('Open the Audio workspace first.'));
     if (connected) return Promise.resolve();
     return new Promise((resolve,reject)=>{
-      const end=action=>value=>{clearTimeout(timer);waiters.delete(waiter);action(value);};
-      const waiter={resolve:end(resolve),reject:end(reject)};
+      const waiter={resolve:value=>settle(resolve,timer,waiters,waiter,value),reject:value=>settle(reject,timer,waiters,waiter,value)};
       const timer=setTimeout(()=>waiter.reject(new Error('The Audio workspace is still opening. Try again.')),timeout);
       waiters.add(waiter);
       ping();
@@ -244,8 +285,7 @@ export function createRadioVideoBridge({frame,getProjectId,onHandoff,onCatalog,o
     if (projectId!==owner || getProjectId()!==owner) throw new Error('Audio changed to a different project.');
     const requestId=crypto.randomUUID();
     return new Promise((resolve,reject)=>{
-      const end=action=>value=>{clearTimeout(timer);requests.delete(requestId);action(value);};
-      const request={resolve:end(resolve),reject:end(reject)};
+      const request={resolve:value=>settle(resolve,timer,requests,requestId,value),reject:value=>settle(reject,timer,requests,requestId,value)};
       const timer=setTimeout(()=>request.reject(new Error('Audio is still processing this operation.')),timeout);
       requests.set(requestId,request);
       post(type,{...data,requestId});

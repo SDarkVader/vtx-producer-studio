@@ -12,6 +12,19 @@ export function noteName(pitch) {
   return names[((n % 12) + 12) % 12] + (Math.floor(n / 12) - 1);
 }
 
+function differenceAtLag(samples, position, lag, length) {
+  let error = 0;
+  let a = position;
+  let b = (a + lag) % WINDOW;
+  for (let i = 0; i < length; i++) {
+    const delta = samples[a] - samples[b];
+    error += delta * delta;
+    if (++a === WINDOW) a = 0;
+    if (++b === WINDOW) b = 0;
+  }
+  return error;
+}
+
 export class PitchTracker {
   constructor(sampleRate, onFrame) {
     if (sampleRate < RATE) throw new Error('Audio sample rate below 12 kHz.');
@@ -70,15 +83,7 @@ export class PitchTracker {
     let running = 0;
     let best = MIN_LAG;
     for (let lag = 1; lag <= MAX_LAG; lag++) {
-      let error = 0;
-      let a = this.position;
-      let b = (a + lag) % WINDOW;
-      for (let i = 0; i < length; i++) {
-        const delta = x[a] - x[b];
-        error += delta * delta;
-        if (++a === WINDOW) a = 0;
-        if (++b === WINDOW) b = 0;
-      }
+      const error = differenceAtLag(x, this.position, lag, length);
       running += error;
       d[lag] = running > 0 ? (error * lag) / running : 1;
       if (lag >= MIN_LAG && d[lag] < d[best]) best = lag;

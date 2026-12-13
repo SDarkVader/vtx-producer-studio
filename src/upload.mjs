@@ -5,20 +5,24 @@ function uploadError(message, status) {
   return Object.assign(new Error(message), { status });
 }
 
+async function sendRequest(path, options) {
+  const response = await fetch(path, { cache: "no-store", ...options });
+  if (response.status === 204) return null;
+  const data = await response.json().catch(() => null);
+  if (response.ok && data) return data;
+  if (response.status === 401 || response.status === 403 || response.ok) {
+    throw uploadError(data?.error || "Open the private Studio and sign in to save media.", response.status);
+  }
+  const message = response.status === 413
+    ? "The upload is too large for this connection."
+    : "Could not save the file to the shared library.";
+  throw uploadError(data?.error || message, response.status);
+}
+
 async function request(path, options) {
   for (let attempt = 0; ; attempt++) {
     try {
-      const response = await fetch(path, { cache: "no-store", ...options });
-      if (response.status === 204) return null;
-      const data = await response.json().catch(() => null);
-      if (response.ok && data) return data;
-      if (response.status === 401 || response.status === 403 || response.ok) {
-        throw uploadError(data?.error || "Open the private Studio and sign in to save media.", response.status);
-      }
-      const message = response.status === 413
-        ? "The upload is too large for this connection."
-        : "Could not save the file to the shared library.";
-      throw uploadError(data?.error || message, response.status);
+      return await sendRequest(path, options);
     } catch (error) {
       const retryable = !error.status || [408, 425, 429].includes(error.status) || error.status >= 500;
       if (!retryable || attempt === 2) {

@@ -60,6 +60,24 @@ assert.equal(invalidRange.status, 416);
 assert.equal(invalidRange.headers.get("Content-Range"), "bytes */10");
 assert.equal((await request(assetPath, { headers: { Range: "bytes=0-1,4-5" } })).status, 416);
 
+const multipartId = `qa-${randomUUID()}`;
+const multipartRoot = `/api/assets/${multipartId}/multipart/${randomUUID()}`;
+const multipartHeaders = { "Content-Type": "audio/wav", "X-Asset-Name": "take.wav", "X-Asset-Group": "qa", "X-Asset-Size": String(bytes.length) };
+const setup = await json(multipartRoot, 201, { method: "PUT", headers: multipartHeaders });
+assert.ok(setup.partSize >= bytes.length);
+assert.equal((await request(multipartRoot + "/2", { method: "PUT", body: bytes })).status, 400);
+const part = await json(multipartRoot + "/1", 200, { method: "PUT", body: bytes });
+assert.equal((await request(multipartRoot + "/complete", { method: "PUT", body: JSON.stringify({ parts: [] }) })).status, 400);
+const completion = { method: "PUT", body: JSON.stringify({ parts: [part.part] }) };
+assert.equal((await json(multipartRoot + "/complete", 201, completion)).asset.size, bytes.length);
+assert.equal((await json(multipartRoot + "/complete", 200, completion)).asset.id, multipartId);
+assert.equal(await (await request(`/api/assets/${multipartId}`)).text(), bytes);
+const abortedRoot = `/api/assets/qa-${randomUUID()}/multipart/${randomUUID()}`;
+await json(abortedRoot, 201, { method: "PUT", headers: multipartHeaders });
+assert.equal((await request(abortedRoot, { method: "DELETE" })).status, 204);
+assert.equal((await request(abortedRoot + "/1", { method: "PUT", body: bytes })).status, 404);
+assert.equal((await request(assetPath, { method: "PUT", headers: { Origin: "https://untrusted.example" }, body: bytes })).status, 403);
+
 const projectId = `qa-${randomUUID()}`;
 const projectPath = `/api/projects/${projectId}`;
 function update(version, name, status) {

@@ -576,6 +576,19 @@ function clickSound() {
 }
 // Dial options include range, formatting and input callbacks. Endless dials use
 // notches and onStep instead of a fixed range.
+function makeDialTicks(svg, { endless, notches, start, sweep }) {
+  const count = endless ? notches : Math.min(notches, 29), ticks = [];
+  for (let i = 0; i < count; i++) {
+    const f = endless ? i / count : i / (count - 1), th = (start + sweep * f) * Math.PI / 180;
+    const major = endless ? i % Math.max(1, Math.round(count / 4)) === 0
+      : (i === 0 || i === count - 1 || (count > 8 && i % 4 === 0));
+    const r1 = 40, r2 = major ? 47 : 44.5;
+    const line = svgEl('line', { class: 'tk' + (major ? ' maj' : ''),
+      x1: 50 + r1 * Math.sin(th), y1: 50 - r1 * Math.cos(th), x2: 50 + r2 * Math.sin(th), y2: 50 - r2 * Math.cos(th) });
+    svg.append(line); ticks.push({ el: line, f });
+  }
+  return ticks;
+}
 function makeDial(o) {
   const endless = !!o.endless, sweep = endless ? 360 : 270, start = -sweep / 2;
   const notches = endless ? o.notches : Math.round((o.max - o.min) / o.step) + 1;
@@ -593,16 +606,7 @@ function makeDial(o) {
   face.setAttribute('aria-valuemax', endless ? notches : o.max);
   const svg = svgEl('svg', { viewBox: '0 0 100 100', 'aria-hidden': 'true' });
 
-  const ticksN = endless ? o.notches : Math.min(notches, 29), ticks = [];
-  for (let i = 0; i < ticksN; i++) {
-    const f = endless ? i / ticksN : i / (ticksN - 1), th = (start + sweep * f) * Math.PI / 180;
-    const major = endless ? i % Math.max(1, Math.round(ticksN / 4)) === 0
-      : (i === 0 || i === ticksN - 1 || (ticksN > 8 && i % 4 === 0));
-    const r1 = 40, r2 = major ? 47 : 44.5;
-    const line = svgEl('line', { class: 'tk' + (major ? ' maj' : ''),
-      x1: 50 + r1 * Math.sin(th), y1: 50 - r1 * Math.cos(th), x2: 50 + r2 * Math.sin(th), y2: 50 - r2 * Math.cos(th) });
-    svg.append(line); ticks.push({ el: line, f });
-  }
+  const ticks = makeDialTicks(svg, { endless, notches, start, sweep });
   const rot = svgEl('g');
   rot.append(svgEl('circle', { class: 'disc', cx: 50, cy: 50, r: 33 }), svgEl('circle', { class: 'grip', cx: 50, cy: 50, r: 29.5 }),
     svgEl('line', { class: 'ptr', x1: 50, y1: 21, x2: 50, y2: 31 }), svgEl('circle', { class: 'cap', cx: 50, cy: 50, r: 11 }));
@@ -984,6 +988,24 @@ function buildMixer(c, live, opts = {}) {
 }
 // mode: false = as heard, true = every strip audible (a print of one source), or a list of strip ids whose mute and solo count.
 // bypassMaster: leave the master suite and limiter out (stems).
+function applyMixerStrip(M, id, { set, scope, mode, anySolo, smooth, t }) {
+  const s = mixState.strips[id];
+  if (!s) return;
+  const n = M.strips[id] || M.addStrip(id);
+  set(n.in.gain, dbToLin(s.trim));
+  set(n.hp.frequency, HP_LIST[s.hp]);
+  set(n.low.gain, s.low); set(n.mid.gain, s.mid); set(n.high.gain, s.high);
+  const r = RATIOS[s.ratio], thr = r === 1 ? 0 : s.thr;
+  n.comp.threshold.value = thr; n.comp.ratio.value = r;
+  n.comp.attack.value = ATTACKS[s.att] / 1000; n.comp.release.value = RELEASES[s.rel] / 1000;
+  set(n.makeup.gain, dbToLin(s.makeup + compCancelDb(thr, r)));
+  const inScope = !scope || scope.includes(id);
+  const audible = mode === true || !inScope || (!s.mute && (!anySolo || s.solo));
+  set(n.fader.gain, audible ? dbToLin(s.fader) : 0, 0.015);
+  n.pan.set(s.pan, smooth ? t : null);
+  set(n.sa.gain, s.sa); set(n.sb.gain, s.sb);
+  if (id === 'veh' || id === 'sfx' || id === 'amb') set(n.cock.frequency, prefs.cockpit ? 1400 : 20000);
+}
 function applyMixer(M, immediate = false, mode = false, bypassMaster = false) {
   if (CLASSIC_RACK && mode === false) mode = STRIP_IDS.slice(0, FIXED_STRIPS);
   const c = M.c, t = c.currentTime, smooth = M.live && !immediate;
@@ -993,24 +1015,8 @@ function applyMixer(M, immediate = false, mode = false, bypassMaster = false) {
   };
   const scope = Array.isArray(mode) ? mode : null;
   const anySolo = mode !== true && (scope || STRIP_IDS).some(id => mixState.strips[id]?.solo);
-  for (const id of STRIP_IDS) {
-    const s = mixState.strips[id];
-    if (!s) continue;
-    const n = M.strips[id] || M.addStrip(id);
-    set(n.in.gain, dbToLin(s.trim));
-    set(n.hp.frequency, HP_LIST[s.hp]);
-    set(n.low.gain, s.low); set(n.mid.gain, s.mid); set(n.high.gain, s.high);
-    const r = RATIOS[s.ratio], thr = r === 1 ? 0 : s.thr;
-    n.comp.threshold.value = thr; n.comp.ratio.value = r;
-    n.comp.attack.value = ATTACKS[s.att] / 1000; n.comp.release.value = RELEASES[s.rel] / 1000;
-    set(n.makeup.gain, dbToLin(s.makeup + compCancelDb(thr, r)));
-    const inScope = !scope || scope.includes(id);
-    const audible = mode === true || !inScope || (!s.mute && (!anySolo || s.solo));
-    set(n.fader.gain, audible ? dbToLin(s.fader) : 0, 0.015);
-    n.pan.set(s.pan, smooth ? t : null);
-    set(n.sa.gain, s.sa); set(n.sb.gain, s.sb);
-    if (id === 'veh' || id === 'sfx' || id === 'amb') set(n.cock.frequency, prefs.cockpit ? 1400 : 20000);
-  }
+  const stripOptions = { set, scope, mode, anySolo, smooth, t };
+  for (const id of STRIP_IDS) applyMixerStrip(M, id, stripOptions);
   const m = bypassMaster ? { ...masterDefaults(), limiter: false } : mixState.master;
   const thr = m.limiter ? m.ceil : 0, ratio = m.limiter ? 20 : 1;
   set(M.trim.gain, dbToLin(m.trim));
@@ -1108,36 +1114,33 @@ function integrated() {
   let s2 = 0, n2 = 0; for (const w of W) if (w > gate) { s2 += w; n2++; }
   return n2 ? lufs(s2 / n2) : -Infinity;
 }
-// Called every animation frame. Returns false when nothing could be read (audio not running).
-function readMeters() {
-  if (!A || !A.live || ctx.state !== 'running') return false;
-  const t = ctx.currentTime;
-  if (t === LM.lastT) return false;
-  const dt = LM.lastT < 0 ? 0 : t - LM.lastT; LM.lastT = t;
-  // loudness: energy of the K-weighted signal, both channels
-  if (A.kL) {
-    A.kL.getFloatTimeDomainData(scratch.a); A.kR.getFloatTimeDomainData(scratch.b);
-    let s = 0; for (let i = 0; i < 2048; i++) s += scratch.a[i] * scratch.a[i] + scratch.b[i] * scratch.b[i];
-    const ms = s / 2048;
-    LM.frames.push({ t, ms });
-    while (LM.frames.length && LM.frames[0].t < t - 3.05) LM.frames.shift();
-    const mean = span => { let a = 0, n = 0; for (const f of LM.frames) { if (f.t > t - span) { a += f.ms; n++; } } return n ? a / n : 0; };
-    LM.mom = lufs(mean(0.4)); LM.short = lufs(mean(3));
-    const idx = Math.floor(t * 10);
-    if (idx !== LM.curIdx) {
-      if (LM.curN > 0) {
-        LM.blocks.push(LM.curSum / LM.curN); if (LM.blocks.length > 8) LM.blocks.shift();
-        if (LM.blocks.length >= 4) {
-          const b = LM.blocks, w = (b[b.length - 1] + b[b.length - 2] + b[b.length - 3] + b[b.length - 4]) / 4;
-          if (w > ABS_GATE) LM.windows.push(w);
-        }
+function updateLoudnessBlock(t, ms) {
+  const idx = Math.floor(t * 10);
+  if (idx !== LM.curIdx) {
+    if (LM.curN > 0) {
+      LM.blocks.push(LM.curSum / LM.curN); if (LM.blocks.length > 8) LM.blocks.shift();
+      if (LM.blocks.length >= 4) {
+        const b = LM.blocks, w = (b[b.length - 1] + b[b.length - 2] + b[b.length - 3] + b[b.length - 4]) / 4;
+        if (w > ABS_GATE) LM.windows.push(w);
       }
-      LM.curIdx = idx; LM.curSum = 0; LM.curN = 0;
     }
-    LM.curSum += ms; LM.curN++;
-    if (t - LM.intAt > 0.5) { LM.int = integrated(); LM.intAt = t; }
+    LM.curIdx = idx; LM.curSum = 0; LM.curN = 0;
   }
-  // peaks and stereo correlation
+  LM.curSum += ms; LM.curN++;
+  if (t - LM.intAt > 0.5) { LM.int = integrated(); LM.intAt = t; }
+}
+function readLoudness(t) {
+  if (!A.kL) return;
+  A.kL.getFloatTimeDomainData(scratch.a); A.kR.getFloatTimeDomainData(scratch.b);
+  let s = 0; for (let i = 0; i < 2048; i++) s += scratch.a[i] * scratch.a[i] + scratch.b[i] * scratch.b[i];
+  const ms = s / 2048;
+  LM.frames.push({ t, ms });
+  while (LM.frames.length && LM.frames[0].t < t - 3.05) LM.frames.shift();
+  const mean = span => { let a = 0, n = 0; for (const f of LM.frames) { if (f.t > t - span) { a += f.ms; n++; } } return n ? a / n : 0; };
+  LM.mom = lufs(mean(0.4)); LM.short = lufs(mean(3));
+  updateLoudnessBlock(t, ms);
+}
+function readOutputPeaks(dt) {
   A.pL.getFloatTimeDomainData(scratch.a); A.pR.getFloatTimeDomainData(scratch.b);
   let pl = 0, pr = 0, ll = 0, rr = 0, lr = 0;
   for (let i = 0; i < 2048; i++) {
@@ -1155,7 +1158,8 @@ function readMeters() {
   if (pk >= 0.999) LM.clipUntil = performance.now() + 1500;
   if (ll > 1e-8 && rr > 1e-8) LM.corr = LM.corr * 0.85 + 0.15 * (lr / Math.sqrt(ll * rr));
   LM.gr = A.limit.reduction;
-  // each strip: RMS and peak with a slow fall and a hold
+}
+function readStripMeters(t, dt) {
   for (const id of STRIP_IDS) {
     const n = A.strips[id];
     if (!n?.an) continue;
@@ -1167,6 +1171,16 @@ function readMeters() {
     if (peak >= m.hold || t - m.holdT > 1.2) { m.hold = peak; m.holdT = t; } else m.hold -= 14 * dt;
     m.gr = n.comp.reduction;
   }
+}
+// Called every animation frame. Returns false when nothing could be read (audio not running).
+function readMeters() {
+  if (!A || !A.live || ctx.state !== 'running') return false;
+  const t = ctx.currentTime;
+  if (t === LM.lastT) return false;
+  const dt = LM.lastT < 0 ? 0 : t - LM.lastT; LM.lastT = t;
+  readLoudness(t);
+  readOutputPeaks(dt);
+  readStripMeters(t, dt);
   return true;
 }
 
@@ -1705,9 +1719,8 @@ async function rawBuffer(name) {
   }
   return t.raw;
 }
-function analyseTake(t) {
-  const b = t.raw, bins = 1000, step = Math.max(1, Math.floor(b.length / bins)), peaks = new Float32Array(bins * 2);
-  let peak = 0, sq = 0, n = 0;
+function takeWaveform(b, bins, step) {
+  const peaks = new Float32Array(bins * 2);
   for (let k = 0; k < bins; k++) {
     let lo = 0, hi = 0;
     for (let c = 0; c < b.numberOfChannels; c++) {
@@ -1716,10 +1729,19 @@ function analyseTake(t) {
     }
     peaks[k * 2] = lo; peaks[k * 2 + 1] = hi;
   }
+  return peaks;
+}
+function takeLevels(b) {
+  let peak = 0, sq = 0, n = 0;
   const d0 = b.getChannelData(0);
   for (const v of d0) { if (Math.abs(v) > peak) { peak = Math.abs(v); } sq += v * v; n++; }
   for (let c = 1; c < b.numberOfChannels; c++) { const d = b.getChannelData(c); for (const sample of d) { if (Math.abs(sample) > peak) { peak = Math.abs(sample); } } }
-  t.peaks = peaks;
+  return { peak, sq, n };
+}
+function analyseTake(t) {
+  const b = t.raw, bins = 1000, step = Math.max(1, Math.floor(b.length / bins));
+  t.peaks = takeWaveform(b, bins, step);
+  const { peak, sq, n } = takeLevels(b);
   t.stats = { peak: toDb(peak), rms: toDb(Math.sqrt(sq / Math.max(1, n))), rate: b.sampleRate, ch: b.numberOfChannels };
   t.seconds = b.duration;
 }
@@ -1739,13 +1761,8 @@ function body(buffer) {
 }
 // Applies an edit (trim, fades, seamless loop, then normalise and gain) to a decoded take. The result is what you hear and what you bounce.
 // Level is set last, from the finished result, so a loop crossfade can never push the file past its normalised peak.
-function bake(raw, e, c = ctx) {
-  const sr = raw.sampleRate, n0 = clamp(Math.floor((e.in ?? 0) * sr), 0, raw.length - 1), n1 = clamp(Math.floor((e.out ?? raw.duration) * sr), n0 + 1, raw.length);
-  const len = n1 - n0;
-  if (len < 16) return raw;
-  const chs = raw.numberOfChannels, out = c.createBuffer(chs, len, sr);
-  const fi = Math.min(len >> 1, Math.floor(e.fadeIn * sr / 1000)), fo = Math.min(len >> 1, Math.floor(e.fadeOut * sr / 1000));
-  for (let ch = 0; ch < chs; ch++) {
+function copyFadedTake(raw, out, { n0, len, fi, fo }) {
+  for (let ch = 0; ch < raw.numberOfChannels; ch++) {
     const from = raw.getChannelData(ch), to = out.getChannelData(ch);
     for (let i = 0; i < len; i++) {
       let v = from[n0 + i];
@@ -1754,18 +1771,31 @@ function bake(raw, e, c = ctx) {
       to[i] = v;
     }
   }
-  let loop = null;
-  if (e.loopIn != null && e.loopOut != null) {
-    const li = clamp(Math.round((e.loopIn - (e.in ?? 0)) * sr), 0, len - 17), lo = clamp(Math.round((e.loopOut - (e.in ?? 0)) * sr), li + 16, len);
-    const xf = Math.min(Math.round(e.xfade / 1000 * sr), li, lo - li - 1);
-    if (xf > 8) for (let ch = 0; ch < chs; ch++) {
-      const d = out.getChannelData(ch);
-      for (let i = 0; i < xf; i++) { const t = i / xf; d[lo - xf + i] = d[lo - xf + i] * Math.cos(t * Math.PI / 2) + d[li - xf + i] * Math.sin(t * Math.PI / 2); }
-    }
-    loop = [li / sr, lo / sr];
+}
+function crossfadeTakeLoop(out, e, sr, len) {
+  if (e.loopIn == null || e.loopOut == null) return null;
+  const li = clamp(Math.round((e.loopIn - (e.in ?? 0)) * sr), 0, len - 17), lo = clamp(Math.round((e.loopOut - (e.in ?? 0)) * sr), li + 16, len);
+  const xf = Math.min(Math.round(e.xfade / 1000 * sr), li, lo - li - 1);
+  if (xf > 8) for (let ch = 0; ch < out.numberOfChannels; ch++) {
+    const d = out.getChannelData(ch);
+    for (let i = 0; i < xf; i++) { const t = i / xf; d[lo - xf + i] = d[lo - xf + i] * Math.cos(t * Math.PI / 2) + d[li - xf + i] * Math.sin(t * Math.PI / 2); }
   }
+  return [li / sr, lo / sr];
+}
+function takeBufferPeak(out, len) {
   let peak = 0;
-  for (let ch = 0; ch < chs; ch++) { const d = out.getChannelData(ch); for (let i = 0; i < len; i++) { const v = Math.abs(d[i]); if (v > peak) peak = v; } }
+  for (let ch = 0; ch < out.numberOfChannels; ch++) { const d = out.getChannelData(ch); for (let i = 0; i < len; i++) { const v = Math.abs(d[i]); if (v > peak) peak = v; } }
+  return peak;
+}
+function bake(raw, e, c = ctx) {
+  const sr = raw.sampleRate, n0 = clamp(Math.floor((e.in ?? 0) * sr), 0, raw.length - 1), n1 = clamp(Math.floor((e.out ?? raw.duration) * sr), n0 + 1, raw.length);
+  const len = n1 - n0;
+  if (len < 16) return raw;
+  const chs = raw.numberOfChannels, out = c.createBuffer(chs, len, sr);
+  const fi = Math.min(len >> 1, Math.floor(e.fadeIn * sr / 1000)), fo = Math.min(len >> 1, Math.floor(e.fadeOut * sr / 1000));
+  copyFadedTake(raw, out, { n0, len, fi, fo });
+  const loop = crossfadeTakeLoop(out, e, sr, len);
+  const peak = takeBufferPeak(out, len);
   const target = NORM[e.norm];
   let k = (target == null ? 1 : Math.min(6, dbToLin(target) / Math.max(peak, 1e-4))) * dbToLin(e.gain);
   if (peak * k > 0.989) k = 0.989 / peak;   // never clip: hold the finished peak at -0.1 dBFS
@@ -1802,20 +1832,27 @@ function takeChanged(name) {
 }
 
 // ---------- loading ----------
+function addTakeFile(file, { splitRadio, keep, force, songsFound }) {
+  if (!isAudioFile(file)) return false;
+  const p = where(file);
+  if (/(^|\/)exact copies\//i.test(p)) return false;
+  if (splitRadio && /(^|\/)radio\//i.test(p)) { songsFound.push(file); return false; }
+  if (takes.has(file.name)) return false;
+  takes.set(file.name, { file, seconds: file.remoteUrl ? file.duration : undefined });
+  if (keep && (prefs.keepTakes || force) && !file.remoteUrl) lib.put('take', file).catch(() => say('Storage is full: ' + file.name + ' is not kept on this device.'));
+  if (keep) window.vtxClassicSync?.keepMedia('take', file);
+  return true;
+}
+async function loadTakeDurations() {
+  for (const t of takes.values()) {
+    if (t.seconds === undefined && !t.file.remoteUrl) { t.seconds = await lengthOf(t.file); renderTakeRow(t.file.name); }
+  }
+}
 function addTakes(files, { splitRadio = false, keep = true, force = false, quiet = false } = {}) {
   if (!quiet) { stopAllVehicle(); stopAllPads(); }
   const songsFound = [];
   let added = 0;
-  for (const file of files) {
-    if (!isAudioFile(file)) continue;
-    const p = where(file);
-    if (/(^|\/)exact copies\//i.test(p)) continue;
-    if (splitRadio && /(^|\/)radio\//i.test(p)) { songsFound.push(file); continue; }
-    if (takes.has(file.name)) continue;
-    takes.set(file.name, { file, seconds: file.remoteUrl ? file.duration : undefined }); added++;
-    if (keep && (prefs.keepTakes || force) && !file.remoteUrl) lib.put('take', file).catch(() => say('Storage is full: ' + file.name + ' is not kept on this device.'));
-    if (keep) window.vtxClassicSync?.keepMedia('take', file);
-  }
+  for (const file of files) if (addTakeFile(file, { splitRadio, keep, force, songsFound })) added++;
   autoPick(!quiet);
   if (songsFound.length) addSongs(songsFound);
   renderTakes(); renderParts(); renderScene();
@@ -1824,7 +1861,7 @@ function addTakes(files, { splitRadio = false, keep = true, force = false, quiet
   for (const id of ['vehNote', 'takeNote']) if ($(id)) $(id).textContent = msg;
   if (!quiet) say(added ? `${added} takes added.` : 'Nothing new to add.');
   libUsage();
-  (async () => { for (const t of takes.values()) if (t.seconds === undefined && !t.file.remoteUrl) { t.seconds = await lengthOf(t.file); renderTakeRow(t.file.name); } })();
+  loadTakeDurations();
 }
 const studioFolder = files => addTakes(files, { splitRadio: true });
 function lengthOf(file) {
@@ -2325,23 +2362,23 @@ function layerName(s) {
   return names.find(n => /geared|motor/i.test(n)) ?? names[0] ?? null;
 }
 // Schedule one part on a channel, starting at `at`.
+function buildLoopPart({ ch, part, s, buffer, extra, at, level }) {
+  if (!buffer) return standIn(ch, envelope(ch, at, 3600, 0.8, 0.5), part, s, at, 3600);
+  const b = body(buffer), pad = Math.min(0.4, (b.to - b.from) * 0.15), lp = b.loop || [b.from + pad, b.to - pad];
+  const g = envelope(ch, at, 3600, level, 0.5);
+  playerNode(ch, buffer, g, at, lp[0], Infinity, { rate: s.pitch, loop: lp });
+  if (extra && s.layer) playerNode(ch, extra, envelope(ch, at, 3600, body(extra).boost * s.layer * 0.4, 0.5), at, 0, Infinity, { rate: s.pitch * 0.5, loop: [0, extra.duration] });
+}
+function buildHitPart({ ch, part, s, buffer, at, level }) {
+  if (buffer) playerNode(ch, buffer, envelope(ch, at, 0.9, level, 0.02), at, body(buffer).from, 0.9, { rate: s.pitch });
+  else standIn(ch, envelope(ch, at, 0.45, 1, 0.01), part, s, at, 0.45);
+  clunk(ch, at, Math.max(0.35, s.clunk), part);
+  if (s.layer > 0.4) clunk(ch, at + 0.09, s.layer * 0.5, part);
+}
 function build(ch, part, s, buffer, extra, at) {
   const level = buffer ? body(buffer).boost : 1;
-  if (part.kind === 'loop') {
-    if (!buffer) return standIn(ch, envelope(ch, at, 3600, 0.8, 0.5), part, s, at, 3600);
-    const b = body(buffer), pad = Math.min(0.4, (b.to - b.from) * 0.15), lp = b.loop || [b.from + pad, b.to - pad];
-    const g = envelope(ch, at, 3600, level, 0.5);
-    playerNode(ch, buffer, g, at, lp[0], Infinity, { rate: s.pitch, loop: lp });
-    if (extra && s.layer) playerNode(ch, extra, envelope(ch, at, 3600, body(extra).boost * s.layer * 0.4, 0.5), at, 0, Infinity, { rate: s.pitch * 0.5, loop: [0, extra.duration] });
-    return;
-  }
-  if (part.kind === 'hit') {
-    if (buffer) playerNode(ch, buffer, envelope(ch, at, 0.9, level, 0.02), at, body(buffer).from, 0.9, { rate: s.pitch });
-    else standIn(ch, envelope(ch, at, 0.45, 1, 0.01), part, s, at, 0.45);
-    clunk(ch, at, Math.max(0.35, s.clunk), part);
-    if (s.layer > 0.4) clunk(ch, at + 0.09, s.layer * 0.5, part);
-    return;
-  }
+  if (part.kind === 'loop') return buildLoopPart({ ch, part, s, buffer, extra, at, level });
+  if (part.kind === 'hit') return buildHitPart({ ch, part, s, buffer, at, level });
   const len = s.length, head = Math.min(0.5, len * 0.3), tail = Math.min(0.6, len * 0.35);
   clunk(ch, at, s.clunk * 0.6, part);
   if (buffer) {
@@ -2772,33 +2809,38 @@ function addClip(trackId, name, start) {
   if (audioRangeOccupied(t, c.start, c.dur)) { say('This track is occupied at the playhead. Choose an empty track or move the clip.'); return null; }
   t.clips.push(c); sel.clip = c.id; sel.track = t.id; return c;
 }
+async function importTrackFile(file, state) {
+  try { await rawBuffer(file.name); }
+  catch { state.failed.push(file.name); return true; }
+  let target;
+  if (state.stems) target = newTrackQuiet(stem(file.name).replace(/_/g, ' '));
+  else if (!state.added && state.selectedId) {
+    target = trackOf(state.selectedId);
+    if (!target) { state.missingTrack = true; return false; }
+  } else target = newTrackQuiet('Track ' + (arr.tracks.length + 1));
+  const clip = addClip(target.id, file.name, state.stems ? 0 : state.at);
+  if (!clip) { state.occupied = true; return false; }
+  state.added++;
+  return true;
+}
+function reportTrackImport({ missingTrack, occupied, added, stems, failed }) {
+  if (missingTrack) say('The selected track no longer exists. The files remain in the library.');
+  else if (occupied) say('The selected track is occupied. The files remain in the library; choose an empty track.');
+  else if (failed.length) say(`Could not read ${failed.join(', ')}. ${added} clips were added.`);
+  else if (added > 1 && !stems) say(`${added} clips added on separate tracks at the playhead.`);
+  else say(added ? '1 clip added.' : 'Nothing was added.');
+}
 async function importFiles(files, { stems = false } = {}) {
   audio();
   const list = [...files].filter(isAudioFile);
   if (!list.length) { say('No audio files in that selection.'); return; }
   addTakes(list, { force: true });
   checkpoint();
-  const at = snapT(arrPos()), selectedId = sel.track;
-  let added = 0, occupied = false, missingTrack = false;
+  const state = { at: snapT(arrPos()), selectedId: sel.track, added: 0, occupied: false, missingTrack: false, failed: [], stems };
   say(`Reading ${list.length} file${list.length > 1 ? 's' : ''}…`, 30000);
-  for (const f of list) {
-    try { await rawBuffer(f.name); } catch { say(`Could not read ${f.name}. It may be too large to decode on this device.`); continue; }
-    let target;
-    if (stems) target = newTrackQuiet(stem(f.name).replace(/_/g, ' '));
-    else if (!added && selectedId) {
-      target = trackOf(selectedId);
-      if (!target) { missingTrack = true; break; }
-    }
-    else target = newTrackQuiet('Track ' + (arr.tracks.length + 1));
-    const c = addClip(target.id, f.name, stems ? 0 : at);
-    if (!c) { occupied = true; break; }
-    added++;
-  }
+  for (const file of list) if (!await importTrackFile(file, state)) break;
   changed();
-  if (missingTrack) say('The selected track no longer exists. The files remain in the library.');
-  else if (occupied) say('The selected track is occupied. The files remain in the library; choose an empty track.');
-  else if (added > 1 && !stems) say(`${added} clips added on separate tracks at the playhead.`);
-  else say(added ? '1 clip added.' : 'Nothing was added.');
+  reportTrackImport(state);
 }
 function newTrackQuiet(name) {   // inside one history step
   const i = arr.tracks.length, t = { id: 'tr' + uid(), name: name || 'Track ' + (i + 1), color: TRACK_COLORS[i % TRACK_COLORS.length], clips: [] };
@@ -2917,15 +2959,7 @@ async function arrPlay(linked = false) {
   if (eng.playing || !classicWorkspaceVisible) return;
   audio(); claim('tracks'); eng.playing = true; eng.linked = linked; eng.passes = [];   // claimed first so a second tap cannot start a second player
   const ticket = eng.ticket = {};
-  try { await decodeUsed(); }
-  catch {
-    if (eng.ticket === ticket) {
-      stopArrPlayback();
-      if (linked) sharedTransport.audioFailed = true;
-      say('Could not read one of the clips.');
-    }
-    return;
-  }
+  if (!await decodePlayback(ticket, linked)) return;
   if (!eng.playing || eng.ticket !== ticket) return;
   if (linked && ctx.state !== 'running') {
     stopArrPlayback();
@@ -2940,6 +2974,17 @@ async function arrPlay(linked = false) {
   eng.passes = [p]; eng.sched = { pass: p, cursor: from, first: true };
   eng.timer = setInterval(arrTick, 50); arrTick(); syncTransport();
   if (linked) reportSharedAudio(true);
+}
+async function decodePlayback(ticket, linked) {
+  try { await decodeUsed(); return true; }
+  catch {
+    if (eng.ticket === ticket) {
+      stopArrPlayback();
+      if (linked) sharedTransport.audioFailed = true;
+      say('Could not read one of the clips.');
+    }
+    return false;
+  }
 }
 function stopNodes() {
   const now = ctx.currentTime;
@@ -2996,6 +3041,32 @@ function publishTransportRange(force = false) {
   reportedRange = signature;
   window.vtxClassicSync.transport('range', data);
 }
+function syncLinkedPlayback({ playing, intent, wasPlaying, passChanged }) {
+  if (!playing) {
+    if (eng.linked) stopArrPlayback();
+    sharedTransport.audition = false;
+    return;
+  }
+  const restart = intent === 'play' || intent === 'seek' || !wasPlaying || passChanged;
+  if (restart) {
+    sharedTransport.audition = false;
+    sharedTransport.audioFailed = false;
+  }
+  const drift = eng.passes.length && ctx.currentTime > eng.passes[0].t0 + 0.08 &&
+    Math.abs(arrAudioPosition() - arrPos()) > 0.12;
+  if (!sharedTransport.audition && !sharedTransport.audioFailed && (restart || drift || !eng.playing)) {
+    if (eng.playing) stopArrPlayback({ keepReady: true });
+    void arrPlay(true);
+  }
+}
+function renderSharedTransport({ range, previousDuration, oldLoop, intent, playing, wasPlaying, wasStarting }) {
+  const nextLoop = timelineLoop();
+  if (TR.inner && (range !== previousDuration || oldLoop?.on !== nextLoop?.on ||
+    oldLoop?.start !== nextLoop?.start || oldLoop?.end !== nextLoop?.end)) sizeTrackTimeline();
+  if (intent !== 'clock' || playing !== wasPlaying || sharedTransport.starting !== wasStarting ||
+      range !== previousDuration || oldLoop?.on !== nextLoop?.on) syncTransport();
+  else if (!playing) arrFrame(true);
+}
 function applySharedTransport(message) {
   const { intent, time, duration, playing, starting, sampledAt, sequence, pass, loop } = message;
   if (!CLASSIC_DOCK || !['play', 'pause', 'seek', 'clock'].includes(intent) ||
@@ -3025,28 +3096,8 @@ function applySharedTransport(message) {
     sampledAt: Number.isFinite(sampledAt) && Math.abs(now - sampledAt) < 5000 ? Math.min(now, sampledAt) : now,
   });
   arr.pos = time;
-  if (!playing) {
-    if (eng.linked) stopArrPlayback();
-    sharedTransport.audition = false;
-  } else {
-    const restart = intent === 'play' || intent === 'seek' || !wasPlaying || passChanged;
-    if (restart) {
-      sharedTransport.audition = false;
-      sharedTransport.audioFailed = false;
-    }
-    const drift = eng.passes.length && ctx.currentTime > eng.passes[0].t0 + 0.08 &&
-      Math.abs(arrAudioPosition() - arrPos()) > 0.12;
-    if (!sharedTransport.audition && !sharedTransport.audioFailed && (restart || drift || !eng.playing)) {
-      if (eng.playing) stopArrPlayback({ keepReady: true });
-      void arrPlay(true);
-    }
-  }
-  const nextLoop = timelineLoop();
-  if (TR.inner && (range !== previousDuration || oldLoop?.on !== nextLoop?.on ||
-    oldLoop?.start !== nextLoop?.start || oldLoop?.end !== nextLoop?.end)) sizeTrackTimeline();
-  if (intent !== 'clock' || playing !== wasPlaying || sharedTransport.starting !== wasStarting ||
-      range !== previousDuration || oldLoop?.on !== nextLoop?.on) syncTransport();
-  else if (!playing) arrFrame(true);
+  syncLinkedPlayback({ playing, intent, wasPlaying, passChanged });
+  renderSharedTransport({ range, previousDuration, oldLoop, intent, playing, wasPlaying, wasStarting });
 }
 function arrTick() {
   if (!eng.playing || !ctx) return;
@@ -3064,25 +3115,28 @@ function arrTick() {
   while (eng.passes.length > 1 && eng.passes[1].t0 <= now - 0.5) eng.passes.shift();
   if (!eng.linked && s.pass.to === Infinity && arrPos() > songEnd() + 1.5) { arrStop(true); say('End of the song.'); }
 }
+function scheduleClip(c, dest, p, a, b, first) {
+  if (c.mute) return;
+  const cs = c.start, ce = cs + c.dur;
+  let when, skip = 0;
+  if (cs >= a && cs < b && cs < p.to) when = p.t0 + (cs - p.from);
+  else if (first && cs < a && ce > a) { skip = a - cs; when = p.t0 + (a - p.from); }
+  else return;
+  const n = playClip(ctx, dest, c, Math.max(when, ctx.currentTime), skip + Math.max(0, ctx.currentTime - when), p.to - cs);
+  if (n) { eng.nodes.add(n); n.src.onended = () => { eng.nodes.delete(n); try { n.release(); } catch {} }; }
+}
+function scheduleMetronome(p, a, b) {
+  if (!arr.metro) return;
+  const sp = spb();
+  for (let k = Math.ceil(a / sp - 1e-9); k * sp < b; k++) { const when = p.t0 + (k * sp - p.from); if (when >= ctx.currentTime - 0.005) click(when, k % arr.beats === 0); }
+}
 function scheduleWindow(p, a, b, first) {
   const strips = A.strips;
   for (const t of arr.tracks) {
     const dest = strips[t.id]?.in; if (!dest) continue;
-    for (const c of t.clips) {
-      if (c.mute) continue;
-      const cs = c.start, ce = cs + c.dur;
-      let when, skip = 0;
-      if (cs >= a && cs < b && cs < p.to) when = p.t0 + (cs - p.from);
-      else if (first && cs < a && ce > a) { skip = a - cs; when = p.t0 + (a - p.from); }
-      else continue;
-      const n = playClip(ctx, dest, c, Math.max(when, ctx.currentTime), skip + Math.max(0, ctx.currentTime - when), p.to - cs);
-      if (n) { eng.nodes.add(n); n.src.onended = () => { eng.nodes.delete(n); try { n.release(); } catch {} }; }
-    }
+    for (const c of t.clips) scheduleClip(c, dest, p, a, b, first);
   }
-  if (arr.metro) {
-    const sp = spb();
-    for (let k = Math.ceil(a / sp - 1e-9); k * sp < b; k++) { const when = p.t0 + (k * sp - p.from); if (when >= ctx.currentTime - 0.005) click(when, k % arr.beats === 0); }
-  }
+  scheduleMetronome(p, a, b);
 }
 function click(when, accent) {
   const o = ctx.createOscillator(), g = ctx.createGain();
@@ -3323,7 +3377,7 @@ function renderInspector() {
     const D = takes.get(c.take)?.raw?.duration ?? 60;
     const dials = el('div', { className: 'dials' },
       dialFor({ label: 'Gain', min: -24, max: 12, step: 0.5, fine: 0.1, fmt: fmtDb, def: 0 }, c.gain, set('gain'), 64).root,
-      dialFor({ label: 'Pan', min: -1, max: 1, step: 0.05, fine: 0.01, fmt: v => { if (!v) return 'Centre'; return Math.round(Math.abs(v) * 100) + (v < 0 ? ' L' : ' R'); }, def: 0 }, c.pan ?? 0, set('pan'), 64).root,
+      dialFor({ label: 'Pan', min: -1, max: 1, step: 0.05, fine: 0.01, fmt: v => { if (!v) { return 'Centre'; } return Math.round(Math.abs(v) * 100) + (v < 0 ? ' L' : ' R'); }, def: 0 }, c.pan ?? 0, set('pan'), 64).root,
       dialFor({ label: 'Pitch', min: -24, max: 24, step: 1, fine: 0.1, fmt: v => (v > 0 ? '+' : '') + round(v, 1) + ' st', def: 0 }, c.semi, set('semi'), 64).root,
       dialFor({ label: 'Fade in', min: 0, max: 4000, step: 50, fine: 5, fmt: v => v + ' ms', def: 0 }, c.fadeIn, set('fadeIn'), 64).root,
       dialFor({ label: 'Fade out', min: 0, max: 4000, step: 50, fine: 5, fmt: v => v + ' ms', def: 0 }, c.fadeOut, set('fadeOut'), 64).root,
@@ -3378,27 +3432,34 @@ function attachTimeline() {
       try { d.setPointerCapture(e.pointerId); } catch {}
     }
   });
+  function moveDraggedClip(e, dt) {
+    const c = g.c;
+    c.start = snapT(g.start + dt);
+    const i = clamp(Math.floor((e.clientY - TR.lanes.getBoundingClientRect().top) / LANE), 0, arr.tracks.length - 1), to = arr.tracks[i];
+    const from = clipOf(c.id).track;
+    if (to && to !== from) { from.clips.splice(from.clips.indexOf(c), 1); to.clips.push(c); sel.track = to.id; to.id && g.lane !== null && TR.lanes.children[i].append(g.d); }
+  }
+  function trimDraggedClip(dt, rate, duration) {
+    const c = g.c;
+    if (g.mode === 'l') {
+      let ns = snapT(g.start + dt); ns = Math.min(ns, g.start + g.dur - 0.05);
+      const delta = ns - g.start;
+      if (!c.rev) { if (g.off + delta * rate < 0) { ns = g.start - g.off / rate; } c.offset = g.off + (ns - g.start) * rate; }
+      c.start = ns; c.dur = g.dur - (ns - g.start);
+    } else {
+      let end = snapT(g.start + g.dur + dt); end = Math.max(end, g.start + 0.05);
+      const maxEnd = g.start + (duration - g.off) / rate; if (!c.rev) end = Math.min(end, maxEnd);
+      c.dur = end - g.start; if (c.rev) c.offset = Math.max(0, g.off + (g.dur - c.dur) * rate);
+    }
+  }
   TR.lanes.addEventListener('pointermove', e => {
     if (!g || !g.mode) return;
     const dx = e.clientX - g.x;
     if (!g.moved && Math.abs(dx) < 4 && Math.abs(e.clientY - g.y) < 8) return;
     if (!g.moved) { checkpoint(); g.moved = true; }
     const c = g.c, r = rateOf(c), D = takes.get(c.take)?.raw?.duration ?? Infinity, dt = dx / zoomPx();
-    if (g.mode === 'move') {
-      c.start = snapT(g.start + dt);
-      const i = clamp(Math.floor((e.clientY - TR.lanes.getBoundingClientRect().top) / LANE), 0, arr.tracks.length - 1), to = arr.tracks[i];
-      const from = clipOf(c.id).track;
-      if (to && to !== from) { from.clips.splice(from.clips.indexOf(c), 1); to.clips.push(c); sel.track = to.id; to.id && g.lane !== null && TR.lanes.children[i].append(g.d); }
-    } else if (g.mode === 'l') {
-      let ns = snapT(g.start + dt); ns = Math.min(ns, g.start + g.dur - 0.05);
-      const delta = ns - g.start;
-      if (!c.rev) { if (g.off + delta * r < 0) { ns = g.start - g.off / r; } c.offset = g.off + (ns - g.start) * r; }
-      c.start = ns; c.dur = g.dur - (ns - g.start);
-    } else {
-      let end = snapT(g.start + g.dur + dt); end = Math.max(end, g.start + 0.05);
-      const maxEnd = g.start + (D - g.off) / r; if (!c.rev) end = Math.min(end, maxEnd);
-      c.dur = end - g.start; if (c.rev) c.offset = Math.max(0, g.off + (g.dur - c.dur) * r);
-    }
+    if (g.mode === 'move') moveDraggedClip(e, dt);
+    else trimDraggedClip(dt, r, D);
     placeClip(g.d, c);
     const sc = TR.scroll, rr = sc.getBoundingClientRect();
     if (e.clientX > rr.right - 24) sc.scrollLeft += 12; else if (e.clientX < rr.left + 24) sc.scrollLeft -= 12;
@@ -3733,6 +3794,27 @@ function specCard() {
   const cv = el('canvas', { className: 'spec', id: 'spec', ariaLabel: 'Spectrum of the master output' });
   return el('div', { className: 'card' }, el('h2', { textContent: 'Spectrum' }), cv, el('p', { className: 'note', textContent: '20 Hz to 20 kHz on the bottom, −90 to 0 dBFS up the side. The line holds the peaks.' }));
 }
+function spectrumBin(data, b0, b1) {
+  if (b1 - b0 < 1) {
+    const bi = (b0 + b1) / 2, i0 = Math.floor(bi), fr = bi - i0;
+    return data[i0] * (1 - fr) + data[Math.min(data.length - 1, i0 + 1)] * fr;
+  }
+  let value = -Infinity;
+  for (let k = Math.floor(b0); k <= Math.min(data.length - 1, Math.ceil(b1)); k++) if (data[k] > value) value = data[k];
+  return value;
+}
+function spectrumPaths({ W, H, fmin, fmax, binHz, data, yOf }) {
+  const path = new Path2D(), top = new Path2D(); path.moveTo(0, H - 14);
+  for (let x = 0; x < W; x++) {
+    const b0 = fmin * Math.pow(fmax / fmin, x / W) / binHz, b1 = fmin * Math.pow(fmax / fmin, (x + 1) / W) / binHz;
+    let value = spectrumBin(data, b0, b1);
+    if (!Number.isFinite(value)) value = -120;
+    spec.peaks[x] = Math.max(value, spec.peaks[x] - 0.5);
+    path.lineTo(x, yOf(value)); x ? top.lineTo(x, yOf(spec.peaks[x])) : top.moveTo(0, yOf(spec.peaks[x]));
+  }
+  path.lineTo(W, H - 14); path.closePath();
+  return { path, top };
+}
 function drawSpectrum() {
   const cv = $('spec');
   if (!cv || !cv.isConnected || !A?.spec) return;
@@ -3741,22 +3823,12 @@ function drawSpectrum() {
   if (cv.width !== Math.round(W * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); spec.peaks = new Float32Array(W).fill(-120); }
   if (!COL.cyan) { const cs = getComputedStyle(document.documentElement); for (const k of ['cyan', 'amber', 'line', 'ink-2', 'hot']) COL[k] = cs.getPropertyValue('--' + k).trim(); }
   const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
-  const sr = ctx.sampleRate, binHz = sr / A.spec.fftSize, data = scratch.spec, nb = data.length, fmin = 20, fmax = Math.min(20000, sr / 2);
+  const sr = ctx.sampleRate, binHz = sr / A.spec.fftSize, data = scratch.spec, fmin = 20, fmax = Math.min(20000, sr / 2);
   const xOf = f => Math.log(f / fmin) / Math.log(fmax / fmin) * W, yOf = db => H - 14 - clamp((db + 90) / 90) * (H - 22);
   g.font = '10px ui-monospace,Menlo,monospace'; g.fillStyle = COL['ink-2']; g.strokeStyle = COL.line; g.lineWidth = 1;
   for (const f of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) { const x = Math.round(xOf(f)) + 0.5; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H - 14); g.stroke(); g.fillText(f >= 1000 ? f / 1000 + 'k' : f, x + 2, H - 3); }
   for (const d of [-20, -40, -60]) { const y = Math.round(yOf(d)) + 0.5; g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); g.fillText(d, 2, y - 2); }
-  const path = new Path2D(), top = new Path2D(); path.moveTo(0, H - 14);
-  for (let x = 0; x < W; x++) {
-    const b0 = fmin * Math.pow(fmax / fmin, x / W) / binHz, b1 = fmin * Math.pow(fmax / fmin, (x + 1) / W) / binHz;
-    let v;
-    if (b1 - b0 < 1) { const bi = (b0 + b1) / 2, i0 = Math.floor(bi), fr = bi - i0; v = data[i0] * (1 - fr) + data[Math.min(nb - 1, i0 + 1)] * fr; }
-    else { v = -Infinity; for (let k = Math.floor(b0); k <= Math.min(nb - 1, Math.ceil(b1)); k++) if (data[k] > v) v = data[k]; }
-    if (!Number.isFinite(v)) v = -120;
-    spec.peaks[x] = Math.max(v, spec.peaks[x] - 0.5);
-    path.lineTo(x, yOf(v)); x ? top.lineTo(x, yOf(spec.peaks[x])) : top.moveTo(0, yOf(spec.peaks[x]));
-  }
-  path.lineTo(W, H - 14); path.closePath();
+  const { path, top } = spectrumPaths({ W, H, fmin, fmax, binHz, data, yOf });
   const grad = g.createLinearGradient(0, 0, 0, H); grad.addColorStop(0, 'rgba(255,202,114,.85)'); grad.addColorStop(1, 'rgba(140,220,230,.25)');
   g.fillStyle = grad; g.fill(path);
   g.strokeStyle = COL.amber; g.lineWidth = 1; g.stroke(top);
@@ -4083,6 +4155,13 @@ function resetStudio() {
 // =====================================================================================
 const TABS = { tracks: ['Tracks', 'tracks'], mix: ['Mix', 'mix'], music: ['Music', 'music'], vehicle: ['Vehicle', 'jet'], scene: ['Scene', 'scene'], takes: ['Takes', 'takes'] };
 for (const [id, [label, glyph]] of Object.entries(TABS)) $('t-' + id).innerHTML = icon(glyph) + `<span>${label}</span>`;
+function renderTabTransport(id) {
+  if (id === 'tracks') { renderTracks(); return; }
+  if (sharedTransport.linked) { syncTransport(); return; }
+  $('play').innerHTML = icon(player.paused ? 'play' : 'pause');
+  $('play').setAttribute('aria-label', player.paused ? 'Play' : 'Pause');
+  showNow();
+}
 function showTab(id) {
   if (!TABS[id] || (CLASSIC_RACK && id === 'tracks')) id = CLASSIC_RACK ? 'takes' : 'tracks';
   if (id === 'mix' && mixDirty) { buildMix(); mixDirty = false; }
@@ -4096,13 +4175,7 @@ function showTab(id) {
   if (CLASSIC_EMBED) document.querySelector(CLASSIC_DOCK ? '.dock-content' : 'main').scrollTop = 0;
   else window.scrollTo(0, 0);
   if (id === 'takes') requestAnimationFrame(drawWave);
-  if (id === 'tracks') renderTracks();
-  else if (sharedTransport.linked) syncTransport();
-  else {
-    $('play').innerHTML = icon(player.paused ? 'play' : 'pause');
-    $('play').setAttribute('aria-label', player.paused ? 'Play' : 'Pause');
-    showNow();
-  }
+  renderTabTransport(id);
 }
 for (const b of document.querySelectorAll('[data-tab]')) b.onclick = () => showTab(b.dataset.tab);
 $('prev').innerHTML = icon('prev'); $('play').innerHTML = icon('play'); $('next').innerHTML = icon('next');

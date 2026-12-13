@@ -200,6 +200,68 @@ function dragClip({ event, node, lane, clip, asset, scale, points, snap, lanes, 
   }, reset);
 }
 
+function trackTitle({track, clips, assets, ui, onSelectTrack, onTrackControls}) {
+  const title = ui.el('div', 'track-title');
+  const icon=ui.button((track.kind==='video'?'V':'A')+' ▾',event=>onTrackControls?.(track.id,event.currentTarget),{title:`Mixer controls for ${track.name}`});
+  icon.className='track-icon';
+  icon.setAttribute('aria-controls','track-menu');
+  let isolation = '';
+  if (track.audioSolo || track.solo) isolation = 'solo';
+  else if (track.audioMuted || track.muted) isolation = 'mute';
+  icon.dataset.isolate = isolation;
+  const label=ui.button(track.name,()=>onSelectTrack?.(track.id),{title:`Select ${track.name}`});
+  label.className='track-label';
+  const names=[...new Set(clips.map(clip=>assets?.get(clip.assetId)?.name || clip.sourceName).filter(Boolean))];
+  if (names.length) {
+    const source=ui.el('small','track-source',names[0]+(names.length>1?' +'+(names.length-1):''));
+    source.title=names.join('\n');
+    label.append(source);
+  }
+  title.append(icon,label);
+  return title;
+}
+
+function timelineClip({clip, track, asset, selectedClip, ui, lane, scale, points, snap, lanes, onSelectClip, onEditClip, onSeek}) {
+  const label = asset?.name || clip.sourceName || 'Media unavailable';
+  const node = ui.el('div', 'clip');
+  node.tabIndex = 0;
+  node.setAttribute('role', 'button');
+  node.setAttribute('aria-label', `${label}, ${clock(clip.start)}, length ${clock(clip.duration)}`);
+  node.setAttribute('aria-pressed', String(clip.id === selectedClip));
+  node.dataset.clip = clip.id;
+  node.dataset.kind = asset?.kind || track.kind;
+  node.dataset.selected = String(clip.id === selectedClip);
+  node.dataset.muted = String(Boolean(clip.muted || track.muted));
+  node.title = `${label} · ${clock(clip.duration)}`;
+  position(node, clip.start, scale, clip.duration);
+  if (asset?.kind === 'audio' && (asset.proxyUrl || asset.url)) {
+    const canvas = ui.el('canvas', 'waveform');
+    canvas.setAttribute('aria-hidden', 'true');
+    if (clip.reverse) canvas.style.transform = 'scaleX(-1)';
+    node.append(canvas);
+    requestAnimationFrame(() => {
+      if (canvas.isConnected) drawWaveform(canvas, { ...asset, url: asset.proxyUrl || asset.url }, {
+        in: clip.in, duration: clip.duration * (positive(clip.rate) || 1),
+      });
+    });
+  }
+  node.append(ui.el('span', 'edge'), ui.el('strong', '', label), ui.el('span', 'edge right'));
+  for (const key of clip.keyframes ?? []) {
+    if (key.time < 0 || key.time > clip.duration || !clip.duration) continue;
+    const diamond = ui.el('span', 'clip-key', '◆');
+    diamond.style.left = `${key.time / clip.duration * 100}%`;
+    diamond.setAttribute('aria-hidden', 'true');
+    node.append(diamond);
+  }
+  node.addEventListener('pointerdown', event => dragClip({ event, node, lane, clip, asset, scale, points, snap, lanes, onSelectClip, onEditClip }));
+  node.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();event.stopPropagation();onSelectClip?.(clip.id);
+  });
+  node.addEventListener('dblclick', () => onSeek?.(clip.start));
+  return node;
+}
+
 export function drawTimeline({ project, assets, selectedTrack, selectedClip, time = 0, zoom = 1, snap = true,
   ui, onSeek, onSelectTrack, onSelectClip, onPlace, onDropFiles, onEditClip, onCue, onTrackControls }) {
   const magnification = Math.max(1, Number(zoom) || 1);
@@ -227,24 +289,7 @@ export function drawTimeline({ project, assets, selectedTrack, selectedClip, tim
     const row = ui.el('div', 'track-row');
     row.dataset.track = track.id;
     row.dataset.selected = String(track.id === selectedTrack);
-    const title = ui.el('div', 'track-title');
-    const onlyVideo=track.kind==='video';
-    const icon=ui.button((onlyVideo?'V':'A')+' ▾',event=>onTrackControls?.(track.id,event.currentTarget),{title:`Mixer controls for ${track.name}`});
-    icon.className='track-icon';
-    icon.setAttribute('aria-controls','track-menu');
-    let isolation = '';
-    if (track.audioSolo || track.solo) isolation = 'solo';
-    else if (track.audioMuted || track.muted) isolation = 'mute';
-    icon.dataset.isolate = isolation;
-    const label=ui.button(track.name,()=>onSelectTrack?.(track.id),{title:`Select ${track.name}`});
-    label.className='track-label';
-    const names=[...new Set(byTrack.get(track.id).map(clip=>assets?.get(clip.assetId)?.name || clip.sourceName).filter(Boolean))];
-    if (names.length) {
-      const source=ui.el('small','track-source',names[0]+(names.length>1?' +'+(names.length-1):''));
-      source.title=names.join('\n');
-      label.append(source);
-    }
-    title.append(icon,label);
+    const title = trackTitle({track, clips:byTrack.get(track.id), assets, ui, onSelectTrack, onTrackControls});
     const lane = ui.el('div', 'lane');
     lane.dataset.track = track.id;
     lane.dataset.kind = track.kind;
@@ -256,49 +301,8 @@ export function drawTimeline({ project, assets, selectedTrack, selectedClip, tim
       onSeek?.(at);
     });
 
-    for (const clip of byTrack.get(track.id)) {
-      const asset = assets?.get(clip.assetId);
-      const label = asset?.name || clip.sourceName || 'Media unavailable';
-      const node = ui.el('div', 'clip');
-      node.tabIndex = 0;
-      node.setAttribute('role', 'button');
-      node.setAttribute('aria-label', `${label}, ${clock(clip.start)}, length ${clock(clip.duration)}`);
-      node.setAttribute('aria-pressed', String(clip.id === selectedClip));
-      node.dataset.clip = clip.id;
-      node.dataset.kind = asset?.kind || track.kind;
-      node.dataset.selected = String(clip.id === selectedClip);
-      node.dataset.muted = String(Boolean(clip.muted || track.muted));
-      node.title = `${label} · ${clock(clip.duration)}`;
-      position(node, clip.start, scale, clip.duration);
-      if (asset?.kind === 'audio' && (asset.proxyUrl || asset.url)) {
-        const canvas = ui.el('canvas', 'waveform');
-        canvas.setAttribute('aria-hidden', 'true');
-        if (clip.reverse) canvas.style.transform = 'scaleX(-1)';
-        node.append(canvas);
-        requestAnimationFrame(() => {
-          if (canvas.isConnected) void drawWaveform(canvas, { ...asset, url: asset.proxyUrl || asset.url }, {
-            in: clip.in, duration: clip.duration * (positive(clip.rate) || 1),
-          });
-        });
-      }
-      node.append(ui.el('span', 'edge'), ui.el('strong', '', label), ui.el('span', 'edge right'));
-      for (const key of clip.keyframes ?? []) {
-        if (key.time < 0 || key.time > clip.duration || !clip.duration) continue;
-        const diamond = ui.el('span', 'clip-key', '◆');
-        diamond.style.left = `${key.time / clip.duration * 100}%`;
-        diamond.setAttribute('aria-hidden', 'true');
-        node.append(diamond);
-      }
-      node.addEventListener('pointerdown', event => dragClip({ event, node, lane, clip, asset, scale, points, snap, lanes, onSelectClip, onEditClip }));
-      node.addEventListener('keydown', event => {
-        if (event.key !== 'Enter' && event.key !== ' ') return;
-        event.preventDefault();
-        event.stopPropagation();
-        onSelectClip?.(clip.id);
-      });
-      node.addEventListener('dblclick', () => onSeek?.(clip.start));
-      lane.append(node);
-    }
+    for (const clip of byTrack.get(track.id)) lane.append(timelineClip({clip, track, asset:assets?.get(clip.assetId), selectedClip,
+      ui, lane, scale, points, snap, lanes, onSelectClip, onEditClip, onSeek}));
     row.append(title, lane);
     content.append(row);
   }

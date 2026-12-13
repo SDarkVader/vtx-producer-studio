@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { makeClip, makeProject, makeTrack } from '../src/production-state.mjs';
-import { audioToVideo } from '../src/radio-video.mjs';
+import { audioToVideo, tracksForAudio } from '../src/radio-video.mjs';
 
 const project = makeProject('Handoff check');
 const picture = { id: 'picture', kind: 'video', duration: 10 };
@@ -32,4 +32,28 @@ assert.equal(sentAgain.updated, 1);
 assert.equal(sentAgain.project.clips.length, 2);
 assert.ok(Math.abs(sentAgain.project.clips.find(clip => clip.radioClipId === 'audio-clip').gain - 10 ** (-6 / 20)) < 1e-10);
 assert.equal(first.project.clips.find(clip => clip.radioClipId === 'audio-clip').gain, 1);
+const cut = { ...videoClip, start: 4, in: 2, duration: 3, rate: 1.5 };
+const videoProject = { ...project, clips: [cut] };
+const extracted = await tracksForAudio({ project: videoProject, assets, clipId: cut.id,
+  resolveVideoAudio: async (asset, range) => {
+    assert.equal(asset.id, picture.id);
+    assert.equal(range.offset, 2);
+    assert.equal(range.duration, 4.5);
+    return { assetId: sound.id, offset: 2.25 };
+  } });
+assert.equal(extracted[0].clips[0].start, 4);
+assert.equal(extracted[0].clips[0].offset, 2.25);
+assert.equal(extracted[0].clips[0].duration, 3);
+assert.equal(extracted[0].clips[0].sourceClipId, cut.id);
+const sourceOnly = await tracksForAudio({ project, assets, assetId: sound.id, playhead: 5, sourceRange: { in: 2, out: 6 } });
+assert.equal(sourceOnly[0].clips[0].start, 5);
+assert.equal(sourceOnly[0].clips[0].offset, 2);
+assert.equal(sourceOnly[0].clips[0].duration, 4);
+await assert.rejects(tracksForAudio({ project: videoProject, assets, clipId: cut.id,
+  resolveVideoAudio: async () => { throw new DOMException('Cancelled', 'AbortError'); } }), { name: 'AbortError' });
+const missing = audioToVideo(project, assets, { mode: 'arrangement', assetIds: ['missing'], tracks: [
+  { id: 'missing-track', clips: [{ id: 'missing-clip', assetId: 'missing', duration: 3 }] },
+] });
+assert.deepEqual(missing.missing, ['missing']);
+assert.equal(missing.project, project);
 console.log('Audio handoff preserves picture, selects edited audio and avoids duplicate clips.');

@@ -100,6 +100,27 @@ export function formatCueCsv(project, assets) {
 
 const oneLine = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
 
+function describeTimelineClip(cue) {
+  const effects = [cue.clip.look, cue.clip.effect].filter((value) => value && value !== 'original' && value !== 'dry');
+  const source = timecode(cue.sourceIn) + '–' + timecode(cue.sourceOut);
+  let line = '- ' + timecode(cue.start) + '–' + timecode(cue.end) + ' | '
+    + oneLine(cue.track?.name || 'Track') + ' | ' + oneLine(cue.title) + ' | Source ' + source;
+  if (effects.length) line += ' | VTX effects ' + effects.join(', ');
+  if (cue.track?.muted) line += ' | Muted in VTX';
+  return line;
+}
+
+function appendBriefSources(dossier, clips) {
+  const sources = new Map(clips.filter((cue) => cue.asset).map((cue) => [cue.asset.id, cue.asset]));
+  if (!sources.size) return;
+  dossier.push('', 'Source media');
+  for (const asset of sources.values()) {
+    const source = driveSource(asset);
+    dossier.push('- ' + oneLine(asset.name || 'Media') + (source ? ' — ' + source : ' — stored in VTX Studio'));
+  }
+  dossier.push('', 'If a Drive link is private, import that source through the Google Drive picker in Descript for Web. For media stored in VTX, use a film or WAV export from Studio.');
+}
+
 export function formatDescriptBrief(project, assets) {
   const title = oneLine(project.name) || 'Untitled production';
   const cues = makeCueList(project, assets);
@@ -123,24 +144,8 @@ export function formatDescriptBrief(project, assets) {
   const clips = cues.filter((cue) => cue.type === 'Clip');
   if (clips.length) {
     dossier.push('', 'Timeline');
-    for (const cue of clips) {
-      const effects = [cue.clip.look, cue.clip.effect].filter((value) => value && value !== 'original' && value !== 'dry');
-      const source = timecode(cue.sourceIn) + '–' + timecode(cue.sourceOut);
-      let line = '- ' + timecode(cue.start) + '–' + timecode(cue.end) + ' | '
-        + oneLine(cue.track?.name || 'Track') + ' | ' + oneLine(cue.title) + ' | Source ' + source;
-      if (effects.length) line += ' | VTX effects ' + effects.join(', ');
-      if (cue.track?.muted) line += ' | Muted in VTX';
-      dossier.push(line);
-    }
-    const sources = new Map(clips.filter((cue) => cue.asset).map((cue) => [cue.asset.id, cue.asset]));
-    if (sources.size) {
-      dossier.push('', 'Source media');
-      for (const asset of sources.values()) {
-        const source = driveSource(asset);
-        dossier.push('- ' + oneLine(asset.name || 'Media') + (source ? ' — ' + source : ' — stored in VTX Studio'));
-      }
-      dossier.push('', 'If a Drive link is private, import that source through the Google Drive picker in Descript for Web. For media stored in VTX, use a film or WAV export from Studio.');
-    }
+    for (const cue of clips) dossier.push(describeTimelineClip(cue));
+    appendBriefSources(dossier, clips);
   }
   return dossier.join('\n');
 }

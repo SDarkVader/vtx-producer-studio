@@ -392,6 +392,10 @@ function showConflict() {
       } finally { control.disabled=false; }
     },{primary:true})));
 }
+function reportSaveFailure(error,force) {
+  if (error.status===409 && error.result.project) {conflict=error.result.project;status('conflict','Save conflict');if(force)showConflict();}
+  else { status('error','Draft on this device'); if(force)note(error.message); }
+}
 async function save(force=false) {
   clearTimeout(saveTimer);
   for (;;) {
@@ -421,11 +425,7 @@ async function save(force=false) {
         saveTimer=setTimeout(()=>void save(),180);
       }
       return true;
-    } catch(error) {
-      if (error.status===409 && error.result.project) {conflict=error.result.project;status('conflict','Save conflict');if(force)showConflict();}
-      else { status('error','Draft on this device'); if(force)note(error.message); }
-      return false;
-    }
+    } catch(error) {reportSaveFailure(error,force);return false;}
   })();
   saving=task;
   try { return await task; } finally { if(saving===task) saving=null; }
@@ -457,6 +457,23 @@ function activate(next,versionNumber=0) {
   render();
   if (dockStarted) radio.activate(project.id);
 }
+async function restoreClassicSettings(next,id,remote) {
+  if (!remote || next.classicMediaChecked) return;
+  const legacy=await api(route('classic_'+id)).catch(()=>null);
+  if (legacy) {
+    mergeClassicSettings(next,legacy.project?.data);
+    next.classicMediaChecked=true;
+  }
+}
+function activateOpenedProject(next,draft,remote) {
+  if (draft && (!remote || draft.version===remote.version)) {
+    activate(next,draft.version);
+    markDirty();
+  } else if (draft) {
+    activate(next,draft.version);
+    conflict=remote;dirty=true;status('conflict','Save conflict');
+  } else activate(next,remote.version);
+}
 async function openProject(id,{initial=false}={}) {
   if (!id || loading || recorder || openingMic || imports || exportBusy || radioTransfer) {updateProjectList();return;}
   loading=true;
@@ -472,20 +489,8 @@ async function openProject(id,{initial=false}={}) {
     });
     if (!remote && !draft) throw new Error('That project is unavailable.');
     const next=normalizeProject(draft?.project || remote.data,id);
-    if (remote && !next.classicMediaChecked) {
-      const legacy=await api(route('classic_'+id)).catch(()=>null);
-      if (legacy) {
-        mergeClassicSettings(next,legacy.project?.data);
-        next.classicMediaChecked=true;
-      }
-    }
-    if (draft && (!remote || draft.version===remote.version)) {
-      activate(next,draft.version);
-      markDirty();
-    } else if (draft) {
-      activate(next,draft.version);
-      conflict=remote;dirty=true;status('conflict','Save conflict');
-    } else activate(next,remote.version);
+    await restoreClassicSettings(next,id,remote);
+    activateOpenedProject(next,draft,remote);
   } catch(error) {status('error','Project unavailable');note(error.message);}
   finally {loading=false;$('projects').disabled=false;updateProjectList();}
 }
@@ -590,6 +595,16 @@ async function upload(item) {
     if (!imports && dirty && !pendingInProject()) void save();
   }
 }
+async function importMediaFile(file,owner,videos) {
+  if (!file.size || file.size>maxMediaUploadSize) {note(file.name+' is empty or exceeds the upload limit.');return {added:0,saved:0};}
+  const item=await stage(file);
+  const added=owner===project.id ? 1 : 0;
+  if (added) {includeMedia(project,[item.id]);markDirty();}
+  renderBin();
+  const saved=await upload(item) ? 1 : 0;
+  if (saved && item.kind==='video') videos.push(item.id);
+  return {added,saved};
+}
 async function importFiles(files) {
   if (!files.length || imports || recorder || openingMic || exportBusy) return;
   imports=true;$('import').disabled=true;
@@ -599,14 +614,8 @@ async function importFiles(files) {
   $('bin-scope').value='project';$('bin-search').value='';
   try {
     for (const file of files) {
-      if (!file.size || file.size>maxMediaUploadSize) {note(file.name+' is empty or exceeds the upload limit.');continue;}
-      const item=await stage(file);
-      if (owner===project.id) {includeMedia(project,[item.id]);markDirty();added++;}
-      renderBin();
-      if (await upload(item)) {
-        saved++;
-        if (item.kind==='video') videos.push(item.id);
-      }
+      const result=await importMediaFile(file,owner,videos);
+      added+=result.added;saved+=result.saved;
     }
   } finally {
     imports=false;$('import').disabled=false;$('media-file').value='';
@@ -629,94 +638,104 @@ function removeBin(asset) {
   if (project.clips.some(clip=>clip.assetId===asset.id)) {note('Remove its timeline clips before removing this source from the bin.');return;}
   if (modify(data=>{removeFromBin(data,asset.id);},{history:false})) local.remove('import:'+asset.id);
 }
-function renderBin() {
-  const bin=projectBin(), shared=$('bin-scope').value==='shared', search=$('bin-search').value.trim().toLowerCase();
+function binItem(asset,shared,bin) {
+  const item=el('div','asset'); item.dataset.kind=asset.kind; item.dataset.active=selectedAsset===asset.id;
+  let uploadStatus=null;
+  if (asset.error) uploadStatus='Upload failed';
+  else if (asset.uploading) uploadStatus='Uploading';
+  else if (asset.source==='local') uploadStatus='Pending';
+  const meta=[asset.kind,asset.duration?clock(asset.duration):null,asset.proxyUrl?'edit copy':null,uploadStatus].filter(Boolean).join(' · ');
+  const main=el('div','asset-main');
+  main.append(button(asset.name,()=>void openSource(asset),{title:'Preview '+asset.name}),el('small',null,meta));
+  const ops=el('div','asset-actions');
+  if (asset.source==='local' && !asset.uploading) ops.append(button('Retry',()=>void upload(asset),{title:'Retry '+asset.name}));
+  if (shared && !bin.has(asset.id)) ops.append(button('Keep',()=>addToBin(asset),{title:'Add '+asset.name+' to project bin'}));
+  if (asset.kind!=='document' && resolveUrl(asset)) {
+    ops.append(button('Place',()=>void place(asset),{title:'Place '+asset.name+' at playhead'}));
+    item.draggable=true;
+    item.addEventListener('dragstart',event=>{event.dataTransfer.setData('text/vtx-source',asset.id);event.dataTransfer.effectAllowed='copy';});
+  }
+  if (!shared && !project.clips.some(clip=>clip.assetId===asset.id)) ops.append(button('−',()=>removeBin(asset),{title:'Remove '+asset.name+' from bin'}));
+  item.append(el('span','asset-type',{video:'V',audio:'A',image:'I',document:'D'}[asset.kind]||'·'),main,ops);
+  return item;
+}
+
+async function relinkDuration(file,family,referenced) {
+  if (!referenced.length || !['audio','video'].includes(family)) return 0;
+  const url=URL.createObjectURL(file);
+  let duration;
+  try { duration=await readDuration(url,family); } finally { URL.revokeObjectURL(url); }
+  const required=Math.max(...referenced.map(clip=>clip.in+clip.duration*(clip.rate || 1)));
+  if (!duration || duration+.05<required) {note('Choose media long enough to cover the edited clip.');return null;}
+  return duration;
+}
+
+async function relinkMissing(file,id,owner,original) {
+  if (!file || owner!==project.id || !projectBin().has(id) || assets.has(id) || imports) return;
+  if (!file.size || file.size>maxMediaUploadSize ||
+      (original && (file.size!==original.size || guessType(file)!==original.type))) {
+    note('Choose the original file with the same format and size.');return;
+  }
+  const family=guessType(file).split('/')[0];
+  const referenced=project.clips.filter(clip=>clip.assetId===id);
+  const expected=new Set(referenced.map(clip=>project.tracks.find(track=>track.id===clip.trackId)?.kind).filter(Boolean));
+  if ((expected.has('audio') && family!=='audio') || (expected.has('video') && !['video','image'].includes(family))) {
+    note('Choose media compatible with the missing clip’s track.');return;
+  }
+  imports=true;
+  try {
+    const duration=await relinkDuration(file,family,referenced);
+    if (duration===null) return;
+    const replacement=await stage(file,duration,id);
+    markDirty();
+    if (await upload(replacement) && replacement.kind==='video') void syncProjectVideoAudio([id]);
+  } finally {
+    imports=false;
+    render();
+    if (!pendingInProject()) void save();
+  }
+}
+
+function missingBinItem(id) {
+  const original=local.get('import:'+id);
+  const name=original?.name || project.clips.find(c=>c.assetId===id)?.sourceName || id;
+  const item=el('div','asset');
+  item.dataset.kind='missing';
+  const main=el('div','asset-main');
+  main.append(el('strong',null,name),el('small',null,'Missing media'));
+  const owner=project.id;
+  const relink=button('Relink',()=>{
+    const picker=Object.assign(el('input'),{type:'file'});
+    picker.onchange=()=>void relinkMissing(picker.files[0],id,owner,original);
+    picker.click();
+  });
+  const actions=el('div','asset-actions');
+  actions.append(relink,button('Remove',()=>removeBin({id})));
+  item.append(el('span','asset-type','!'),main,actions);
+  return item;
+}
+
+function binMatches(bin,shared,search) {
   const matches=[...assets.values()].filter(asset=>(shared ? !asset.hiddenFromShared : bin.has(asset.id)) && (!search || (asset.name+' '+asset.group).toLowerCase().includes(search)));
   if (!shared) matches.sort((a,b)=>project.mediaIds.indexOf(a.id)-project.mediaIds.indexOf(b.id));
   else matches.sort((a,b)=>(b.createdAt||'').localeCompare(a.createdAt||''));
+  return matches;
+}
+function binEmptyMessage(search,shared) {
+  if (search) return 'No files match your search.';
+  if (shared) return 'The shared library is empty.';
+  return 'Import files here or select Shared library. Place a source when you want it on the timeline.';
+}
+function renderBin() {
+  const bin=projectBin(), shared=$('bin-scope').value==='shared', search=$('bin-search').value.trim().toLowerCase();
+  const matches=binMatches(bin,shared,search);
   const list=document.createDocumentFragment();
-  for (const asset of matches) {
-    const item=el('div','asset'); item.dataset.kind=asset.kind; item.dataset.active=selectedAsset===asset.id;
-    let uploadStatus=null;
-    if (asset.error) uploadStatus='Upload failed';
-    else if (asset.uploading) uploadStatus='Uploading';
-    else if (asset.source==='local') uploadStatus='Pending';
-    const meta=[asset.kind,asset.duration?clock(asset.duration):null,asset.proxyUrl?'edit copy':null,uploadStatus].filter(Boolean).join(' · ');
-    const main=el('div','asset-main');
-    main.append(button(asset.name,()=>void openSource(asset),{title:'Preview '+asset.name}),el('small',null,meta));
-    const ops=el('div','asset-actions');
-    if (asset.source==='local' && !asset.uploading) ops.append(button('Retry',()=>void upload(asset),{title:'Retry '+asset.name}));
-    if (shared && !bin.has(asset.id)) ops.append(button('Keep',()=>addToBin(asset),{title:'Add '+asset.name+' to project bin'}));
-    if (asset.kind!=='document' && resolveUrl(asset)) {
-      ops.append(button('Place',()=>void place(asset),{title:'Place '+asset.name+' at playhead'}));
-      item.draggable=true;
-      item.addEventListener('dragstart',event=>{event.dataTransfer.setData('text/vtx-source',asset.id);event.dataTransfer.effectAllowed='copy';});
-    }
-    if (!shared && !project.clips.some(clip=>clip.assetId===asset.id)) ops.append(button('−',()=>removeBin(asset),{title:'Remove '+asset.name+' from bin'}));
-    item.append(el('span','asset-type',{video:'V',audio:'A',image:'I',document:'D'}[asset.kind]||'·'),main,ops);
-    list.append(item);
-  }
+  for (const asset of matches) list.append(binItem(asset,shared,bin));
 
   // Assets too large for the temporary store can leave a durable draft ID without
   // a file. Never invent media or attach another file with a matching name.
-  if (!shared) for (const id of bin) {
-    if (assets.has(id)) continue;
-    const original=local.get('import:'+id);
-    const name=original?.name || project.clips.find(c=>c.assetId===id)?.sourceName || id;
-    const item=el('div','asset');
-    item.dataset.kind='missing';
-    const main=el('div','asset-main');
-    main.append(el('strong',null,name),el('small',null,'Missing media'));
-    const owner=project.id;
-    const relink=button('Relink',()=>{
-      const picker=Object.assign(el('input'),{type:'file'});
-      picker.onchange=async()=>{
-        const file=picker.files[0];
-        if (!file || owner!==project.id || !projectBin().has(id) || assets.has(id) || imports) return;
-        if (!file.size || file.size>maxMediaUploadSize ||
-            (original && (file.size!==original.size || guessType(file)!==original.type))) {
-          note('Choose the original file with the same format and size.');return;
-        }
-        const family=guessType(file).split('/')[0];
-        const referenced=project.clips.filter(clip=>clip.assetId===id);
-        const expected=new Set(referenced.map(clip=>project.tracks.find(track=>track.id===clip.trackId)?.kind).filter(Boolean));
-        if ((expected.has('audio') && family!=='audio') ||
-            (expected.has('video') && !['video','image'].includes(family))) {
-          note('Choose media compatible with the missing clip’s track.');return;
-        }
-        imports=true;
-        try {
-          let duration=0;
-          if (referenced.length && ['audio','video'].includes(family)) {
-            const url=URL.createObjectURL(file);
-            try { duration=await readDuration(url,family); } finally { URL.revokeObjectURL(url); }
-            const required=Math.max(...referenced.map(clip=>clip.in+clip.duration*(clip.rate || 1)));
-            if (!duration || duration+.05<required) {
-              note('Choose media long enough to cover the edited clip.');return;
-            }
-          }
-          const replacement=await stage(file,duration,id);
-          markDirty();
-          if (await upload(replacement) && replacement.kind==='video') void syncProjectVideoAudio([id]);
-        } finally {
-          imports=false;
-          render();
-          if (!pendingInProject()) void save();
-        }
-      };
-      picker.click();
-    });
-    const actions=el('div','asset-actions');
-    actions.append(relink,button('Remove',()=>removeBin({id})));
-    item.append(el('span','asset-type','!'),main,actions);
-    list.append(item);
-  }
-  if (!matches.length && !list.childNodes.length) {
-    let empty='Import files here or select Shared library. Place a source when you want it on the timeline.';
-    if (search) empty='No files match your search.';
-    else if (shared) empty='The shared library is empty.';
-    list.append(el('p','hint',empty));
-  }
+  if (!shared) for (const id of bin) if (!assets.has(id)) list.append(missingBinItem(id));
+  if (!matches.length && !list.childNodes.length) list.append(el('p','hint',binEmptyMessage(search,shared)));
   $('bin-items').replaceChildren(list);
   if (![...pending.values()].some(item=>item.uploading)) $('bin-status').textContent=matches.length+' '+(matches.length===1?'source':'sources')+(shared?' in shared library':' in this project');
 }
@@ -757,10 +776,10 @@ function addTrack(kind) {
   reveal(track.id);
   return track;
 }
-async function place(asset,{trackId,time:at=time,in:offset=0,duration}={}) {
+async function place(asset,{trackId,time:at=time,in:offset=0,duration,useSelection=true}={}) {
   if (!resolveUrl(asset) || asset.kind==='document' || recorder || exportBusy) return;
   const owner=project.id;
-  const preferredId=trackId || selectedTrack;
+  const preferredId=trackId || (useSelection?selectedTrack:null);
   const hadPreferred=project.tracks.some(track=>track.id===preferredId);
   const length=asset.duration || await readDuration(resolveUrl(asset),asset.kind);
   if (!length || project.id!==owner) {if(!length) { note('Use a browser-compatible copy of '+asset.name+'.'); } return;}
@@ -1292,11 +1311,51 @@ function endRecordingState(state) {
   if (recorder===state) recorder=null;
   state.stopPitch?.();
   state.stream.getTracks().forEach(track=>track.stop());
-  void state.context?.close().catch(()=>{});
+  state.context?.close().catch(()=>{});
   cancelAnimationFrame(recordFrame);
   pitchLabel='';
   engine.pause();
   renderTransport();
+}
+async function saveRecordedTake(state) {
+  const elapsed=Math.max(frame,(performance.now()-state.clock)/1000);
+  endRecordingState(state);
+  const type=(state.capture.mimeType || 'audio/webm').split(';')[0];
+  let suffix='webm';
+  if (type.includes('mp4')) suffix='m4a';
+  else if (type.includes('ogg')) suffix='ogg';
+  const file=new File(state.parts,'Take '+new Date().toISOString().replace(/[:.]/g,'-')+'.'+suffix,{type});
+  if(!file.size){note('No audio was captured.');return;}
+  const asset=await stage(file,elapsed);
+  let placed=false;
+  if (project.id===state.owner) {
+    includeMedia(project,[asset.id]);
+    markDirty();
+    const target=project.tracks.find(track=>track.id===state.trackId);
+    if (target || !state.trackId) placed=!!await place(asset,{trackId:target?.id,time:state.at,useSelection:false});
+  }
+  if(await upload(asset)) {
+    if (project.id!==state.owner) note('Take saved to the shared media library.');
+    else note(placed?'Take saved to the project.':'Take saved to the Media Bin. Choose a free track to place it.');
+  }
+}
+function monitorRecordingPitch(state) {
+  const Audio=globalThis.AudioContext || globalThis.webkitAudioContext;
+  if (!Audio) return;
+  try {
+    state.context=new Audio();
+    state.context.resume().catch(()=>{});
+    state.stopPitch=watchPitch(state.context,state.stream,reading=>{
+      if (recorder===state) pitchLabel=reading.note?reading.note+' · '+Math.round(reading.hz)+' Hz':'';
+    });
+  } catch {}
+}
+function startRecordingCapture(state,at) {
+  if (recorder!==state || state.started) return;
+  state.at=at;state.clock=performance.now();state.started=true;
+  state.capture.start();
+  const update=()=>{if(recorder===state){renderTransport();recordFrame=requestAnimationFrame(update);}};
+  update();
 }
 async function toggleRecord() {
   if (recorder) {
@@ -1314,46 +1373,12 @@ async function toggleRecord() {
     const capture=new MediaRecorder(stream);
     const state={capture,stream,owner:project.id,at:time,trackId:activeTrack()?.kind==='audio'?selectedTrack:null,parts:[],started:false};
     recorder=state;
-    const Audio=globalThis.AudioContext || globalThis.webkitAudioContext;
-    if(Audio) {
-      try {
-        state.context=new Audio();
-        void state.context.resume().catch(()=>{});
-        state.stopPitch=watchPitch(state.context,stream,reading=>{
-          if (recorder===state) pitchLabel=reading.note?reading.note+' · '+Math.round(reading.hz)+' Hz':'';
-        });
-      } catch {}
-    }
+    monitorRecordingPitch(state);
     capture.ondataavailable=event=>{if(event.data.size)state.parts.push(event.data);};
     capture.onerror=()=>{endRecordingState(state);note('The recording input was interrupted.');};
-    capture.onstop=async()=>{
-      const elapsed=Math.max(frame,(performance.now()-state.clock)/1000);
-      endRecordingState(state);
-      const type=(capture.mimeType || 'audio/webm').split(';')[0];
-      let suffix='webm';
-      if (type.includes('mp4')) suffix='m4a';
-      else if (type.includes('ogg')) suffix='ogg';
-      const file=new File(state.parts,'Take '+new Date().toISOString().replace(/[:.]/g,'-')+'.'+suffix,{type});
-      if(!file.size){note('No audio was captured.');return;}
-      const asset=await stage(file,elapsed);
-      if (project.id===state.owner) {
-        includeMedia(project,[asset.id]);
-        markDirty();
-        const target=project.tracks.find(track=>track.id===state.trackId);
-        const overlap=target && project.clips.some(clip=>clip.trackId===target.id && clip.start<state.at+elapsed && clip.start+clip.duration>state.at);
-        await place(asset,{trackId:target&&!overlap?target.id:null,time:state.at});
-      }
-      if(await upload(asset)) note('Take saved to the project.');
-    };
-    const start=at=>{
-      if (recorder!==state || state.started) return;
-      state.at=at;state.clock=performance.now();state.started=true;
-      capture.start();
-      const update=()=>{if(recorder===state){renderTransport();recordFrame=requestAnimationFrame(update);}};
-      update();
-    };
-    await engine.play(state.at,{onStart:start});
-    if (recorder===state && !playback.playing && !state.started) start(state.at);
+    capture.onstop=()=>{saveRecordedTake(state).catch(error=>note(error.message || 'Could not save the recorded take.'));};
+    await engine.play(state.at,{onStart:at=>startRecordingCapture(state,at)});
+    if (recorder===state && !playback.playing && !state.started) startRecordingCapture(state,state.at);
   } catch(error) {
     if(recorder) endRecordingState(recorder);
     else stream?.getTracks().forEach(track=>track.stop());
@@ -1428,6 +1453,21 @@ async function getVideoAudio(video) {
   try {return await task;}
   finally {if(videoAudioTasks.get(video.id)===task)videoAudioTasks.delete(video.id);}
 }
+async function syncVideoAudioItem(id,owner,skipped) {
+  if (project.id!==owner) return false;
+  const video=assets.get(id);
+  if (video?.kind!=='video' || video.source!=='cloud') return true;
+  if (video.audioId && project.mediaIds.includes(video.audioId)) return true;
+  if (failedVideoAudio.has(id)) {skipped.push(video.name);return true;}
+  $('audio-link-state').textContent='Preparing video audio…';
+  try {
+    const audio=await getVideoAudio(video);
+    if (project.id===owner && project.mediaIds.includes(id) && !project.mediaIds.includes(audio.id)) {
+      includeMedia(project,[audio.id]);markDirty();render();
+    }
+  } catch(error) {failedVideoAudio.set(id,error.message);skipped.push(video.name);}
+  return true;
+}
 async function syncProjectVideoAudio(ids=project.mediaIds) {
   const owner=project.id;
   if (videoAudioJob?.owner===owner) {
@@ -1438,20 +1478,7 @@ async function syncProjectVideoAudio(ids=project.mediaIds) {
   videoAudioJob=job;
   job.promise=(async()=>{
     const skipped=[];
-    for (const id of job.ids) {
-      if (project.id!==owner) return;
-      const video=assets.get(id);
-      if (video?.kind!=='video' || video.source!=='cloud') continue;
-      if (video.audioId && project.mediaIds.includes(video.audioId)) continue;
-      if (failedVideoAudio.has(id)) {skipped.push(video.name);continue;}
-      $('audio-link-state').textContent='Preparing video audio…';
-      try {
-        const audio=await getVideoAudio(video);
-        if (project.id===owner && project.mediaIds.includes(id) && !project.mediaIds.includes(audio.id)) {
-          includeMedia(project,[audio.id]);markDirty();render();
-        }
-      } catch(error) {failedVideoAudio.set(id,error.message);skipped.push(video.name);}
-    }
+    for (const id of job.ids) if (!await syncVideoAudioItem(id,owner,skipped)) return;
     if (project.id===owner) $('audio-link-state').textContent=skipped.length?'Audio could not be read from '+skipped.join(', ')+'.':'';
   })();
   try {await job.promise;}
@@ -1500,24 +1527,45 @@ function setProgramLoop(enabled,range=null) {
   $('loop').setAttribute('aria-pressed',loop);
   publishTransport('clock',true);
 }
+function receiveAudioRange(data) {
+  const ids=value=>new Set(Array.isArray(value)?value.slice(0,20000).filter(id=>typeof id==='string'&&id.length<=100):[]);
+  const prior=programEnd();
+  audioTimelineEnd=Number.isFinite(data.duration)?clamp(data.duration,0,86400):0;
+  audioLinkedSources=ids(data.sourceClipIds);
+  audioLinkedClips=ids(data.radioClipIds);
+  alignAudioMonitor();
+  const restored=deferredAudioPosition;
+  deferredAudioPosition=null;
+  if (!source && !playback.playing && !waiting && (restored!==null || time>programEnd())) {
+    engine.seek(clamp(restored??time,0,programEnd()));
+  }
+  if (programEnd()!==prior) {renderTimeline();renderMonitor();}
+  publishTransport('clock',true);
+}
+function receiveAudioCommand(data) {
+  switch (data.action) {
+    case 'seek':
+      if (Number.isFinite(data.time)) seek(data.time);
+      break;
+    case 'play':
+      showProgram();
+      if (!waiting && !playback.playing) {primeClassicTransport();void play(time);}
+      else publishTransport('clock',true);
+      break;
+    case 'pause': showProgram();pauseMonitor();break;
+    case 'stop': seek(0,'program',false);break;
+    case 'loop': {
+      const request=data.loop || data;
+      const start=Number.isFinite(request.start)?clamp(request.start,0,programEnd()):0;
+      const end=Number.isFinite(request.end)?clamp(request.end,0,programEnd()):programEnd();
+      setProgramLoop(request.enabled===true,end-start>.05?{start,end}:null);
+      break;
+    }
+  }
+}
 function receiveAudioTransport(data) {
   if (data.projectId!==project.id) return;
-  if (data.action==='range') {
-    const ids=value=>new Set(Array.isArray(value)?value.slice(0,20000).filter(id=>typeof id==='string'&&id.length<=100):[]);
-    const prior=programEnd();
-    audioTimelineEnd=Number.isFinite(data.duration)?clamp(data.duration,0,86400):0;
-    audioLinkedSources=ids(data.sourceClipIds);
-    audioLinkedClips=ids(data.radioClipIds);
-    alignAudioMonitor();
-    const restored=deferredAudioPosition;
-    deferredAudioPosition=null;
-    if (!source && !playback.playing && !waiting && (restored!==null || time>programEnd())) {
-      engine.seek(clamp(restored??time,0,programEnd()));
-    }
-    if (programEnd()!==prior) {renderTimeline();renderMonitor();}
-    publishTransport('clock',true);
-    return;
-  }
+  if (data.action==='range') {receiveAudioRange(data);return;}
   if (data.action==='audio-ready') {
     if (data.pass!=null && data.pass!==transportPass) return;
     audioMonitorReady=data.playing===true;
@@ -1526,25 +1574,7 @@ function receiveAudioTransport(data) {
   }
   if (recorder || openingMic || exportBusy || loading) {publishTransport('clock',true);return;}
   deferredAudioPosition=null;
-  if (data.action==='seek' && Number.isFinite(data.time)) {
-    seek(data.time);
-  } else if (data.action==='play') {
-    showProgram();
-    if (!waiting && !playback.playing) {
-      primeClassicTransport();
-      void play(time);
-    } else publishTransport('clock',true);
-  } else if (data.action==='pause') {
-    showProgram();
-    pauseMonitor();
-  } else if (data.action==='stop') {
-    seek(0,'program',false);
-  } else if (data.action==='loop') {
-    const request=data.loop || data;
-    const start=Number.isFinite(request.start)?clamp(request.start,0,programEnd()):0;
-    const end=Number.isFinite(request.end)?clamp(request.end,0,programEnd()):programEnd();
-    setProgramLoop(request.enabled===true,end-start>.05?{start,end}:null);
-  }
+  receiveAudioCommand(data);
 }
 const radio=createRadioVideoBridge({frame:$('audio-frame'),getProjectId:()=>project.id,
   onReady({projectId}) {
@@ -1580,7 +1610,7 @@ click('save',()=>void saveWorkspace());
 click('export',()=>{
   showProgram();engine.pause();
   openProductionExport({ui,project,trackId:selectedTrack,engine,assets,dialog,close,pitchResult,
-    setBusy:busy=>{exportBusy=busy;if (busy) error='';renderTransport();},
+    setBusy:busy=>{exportBusy=busy;if (busy) { error=''; } renderTransport();},
     onProjectUpdate:patch=>modify(()=>{Object.assign(project,patch);})});
 });
 click('program',showProgram);
