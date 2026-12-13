@@ -85,7 +85,12 @@
           kind:type.split('/')[0],duration:Number(h.get('X-Asset-Duration'))||0,createdAt:new Date().toISOString()});
         return Response.json({asset:describe(item)}, {status:201});
       }
-    } catch(error) {return Response.json({error:error.message},{status:500});}
+    } catch(error) {
+      if (error?.name === 'QuotaExceededError') {
+        return Response.json({error:'Browser storage is full. Free space or use a smaller media file, then retry.'},{status:507});
+      }
+      return Response.json({error:error.message || 'Local storage is unavailable.'},{status:500});
+    }
     return Response.json({error:'Unavailable offline'},{status:404});
   };
 })();

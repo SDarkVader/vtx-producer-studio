@@ -659,9 +659,25 @@ function renderBin() {
             (original && (file.size!==original.size || guessType(file)!==original.type))) {
           note('Choose the original file with the same format and size.');return;
         }
+        const family=guessType(file).split('/')[0];
+        const referenced=project.clips.filter(clip=>clip.assetId===id);
+        const expected=new Set(referenced.map(clip=>project.tracks.find(track=>track.id===clip.trackId)?.kind).filter(Boolean));
+        if ((expected.has('audio') && family!=='audio') ||
+            (expected.has('video') && !['video','image'].includes(family))) {
+          note('Choose media compatible with the missing clip’s track.');return;
+        }
         imports=true;
         try {
-          const replacement=await stage(file,0,id);
+          let duration=0;
+          if (referenced.length && ['audio','video'].includes(family)) {
+            const url=URL.createObjectURL(file);
+            try { duration=await readDuration(url,family); } finally { URL.revokeObjectURL(url); }
+            const required=Math.max(...referenced.map(clip=>clip.in+clip.duration*(clip.rate || 1)));
+            if (!duration || duration+.05<required) {
+              note('Choose media long enough to cover the edited clip.');return;
+            }
+          }
+          const replacement=await stage(file,duration,id);
           markDirty();
           if (await upload(replacement) && replacement.kind==='video') void syncProjectVideoAudio([id]);
         } finally {
