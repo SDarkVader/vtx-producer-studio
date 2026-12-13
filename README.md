@@ -18,7 +18,7 @@ Requires a recent Node.js version with `node:sqlite` support.
 npm run dev
 ```
 
-Open `http://127.0.0.1:4173`. The preview uses local, temporary project and media storage. If the Bearing production pack is present in the preview's configured location, its media appears as fixtures.
+Open `http://127.0.0.1:4173`. The standalone preview saves projects and media in the current browser profile using local storage. Reopen it using the same browser and address. This storage does not sync with the hosted site or VTX, and clearing browser site data removes it.
 
 To build the site bundle without publishing it:
 

@@ -182,5 +182,5 @@ const server = createServer(async (incoming, outgoing) => {
 
 server.listen(port, host, () => {
   console.log(`Studio preview at http://${host}:${port} with ${storage.size} Bearing fixtures.`);
-  console.log("Preview edits and uploads last until this server stops.");
+  console.log("Standalone projects and media are stored in your browser profile.");
 });

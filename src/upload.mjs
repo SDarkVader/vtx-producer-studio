@@ -1,4 +1,4 @@
-const directLimit = 32 * 1024 * 1024;
+const directLimit = (window.__vtxLocalStorage ? 2048 : 32) * 1024 * 1024;
 export const maxMediaUploadSize = 2 * 1024 * 1024 * 1024;
 
 function uploadError(message, status) {

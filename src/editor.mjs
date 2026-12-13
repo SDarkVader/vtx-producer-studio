@@ -360,8 +360,8 @@ function restore(redo=false) {
   markDirty();render();
 }
 function showConflict() {
-  dialog('Another device saved this project',el('p',null,'Open its current revision or keep your edits as a new project.'),
-    row(button('Open cloud revision',()=>{
+  dialog(window.__vtxLocalStorage?'A newer revision exists in this browser':'Another device saved this project',el('p',null,'Open its current revision or keep your edits as a new project.'),
+    row(button(window.__vtxLocalStorage?'Open saved revision':'Open cloud revision',()=>{
       const remote=conflict;
       local.remove('draft:'+project.id);
       activate(normalizeProject(remote.data,remote.id),remote.version);
@@ -390,7 +390,7 @@ async function save(force=false) {
       version=saved.version;
       locate(project.id);
       registerProject();
-      if (sequence===revision) {dirty=false;local.remove('draft:'+project.id);status('saved','Saved to cloud');}
+      if (sequence===revision) {dirty=false;local.remove('draft:'+project.id);status('saved',window.__vtxLocalStorage?'Saved locally':'Saved to cloud');}
       else {
         local.set('draft:'+project.id,{project,version});
         saveTimer=setTimeout(()=>void save(),180);
@@ -423,7 +423,7 @@ function activate(next,versionNumber=0) {
   locate(version?project.id:null);
   $('project-name').value=project.name;
   engine.seek(time);
-  if (pendingInProject()) mediaStatus(); else status('saved',version?'Saved to cloud':'New project');
+  if (pendingInProject()) mediaStatus(); else status('saved',version?(window.__vtxLocalStorage?'Saved locally':'Saved to cloud'):'New project');
   render();
   if (dockStarted) radio.activate(project.id);
 }
