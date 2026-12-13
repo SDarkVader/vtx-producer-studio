@@ -57,7 +57,7 @@
   }
 
   function linkData() {
-    return { song: [...links.song].sort(), take: [...links.take].sort() };
+    return { song: [...links.song].sort((a, b) => a < b ? -1 : a > b ? 1 : 0), take: [...links.take].sort((a, b) => a < b ? -1 : a > b ? 1 : 0) };
   }
 
   function usedTakeNames(state) {
@@ -82,7 +82,7 @@
     return {
       studio: { ...state, prefs: settings },
       savePoints: savePoints(),
-      removedTakes: [...removed].sort(),
+      removedTakes: [...removed].sort((a, b) => a < b ? -1 : a > b ? 1 : 0),
       links: linkData(),
       takeNames,
     };

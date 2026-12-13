@@ -21,7 +21,7 @@ const modes = [
 ];
 
 function safeBase(value) {
-  const base = String(value || '').trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '-')
+  const base = String(value || '').trim().replace(/[\s\S]/g, c => c.charCodeAt(0) < 32 ? '-' : c).replace(/[<>:"/\\|?*]/g, '-')
     .slice(0, 110).replace(/[. ]+$/, '') || 'VTX export';
   return /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(base) ? '_' + base : base;
 }

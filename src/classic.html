@@ -1,7 +1,6 @@
-<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<!doctype html><html lang="en"><head><title>VTX Producer</title><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
 <meta name="claude:viewport-fit-sides" content="cover">
 <meta name="theme-color" content="#0a1a20">
-<title>VTX Producer</title>
 <style>
 /* Layout: one column. A docked transport on top, five benches on a bottom bar.
    Look: the cockpit teal and amber of the desktop studio, kept as one deliberate dark instrument panel. */
@@ -1631,7 +1630,7 @@ const NORM_TEXT = ['Off', '−6 dBFS', '−3 dBFS', '−1 dBFS'];
 const EDIT0 = { in: null, out: null, fadeIn: 0, fadeOut: 0, gain: 0, norm: 2, loopIn: null, loopOut: null, xfade: 100 };
 const fullEdit = n => ({ ...EDIT0, ...(edits[n] || {}) });
 const isEdited = n => { const e = fullEdit(n); return Object.keys(EDIT0).some(k => e[k] !== EDIT0[k]); };
-const takeLabel = n => n ? n.replace(/^Firefly.audio.|^Firefly-/, '').replace(/\.wav$/i, '') : 'Stand-in (no take)';
+const takeLabel = n => n ? n.replace(/^(?:Firefly.audio.|Firefly-)/, '').replace(/\.wav$/i, '') : 'Stand-in (no take)';
 const secText = v => v == null ? 'Off' : round(v, 3).toFixed(3) + ' s';
 const durText = s => !Number.isFinite(s) ? '' : s < 60 ? s.toFixed(2) + ' s' : mmss(s);
 
@@ -1882,7 +1881,7 @@ function renderTakes() {
 function autoPick(replaceMissing = true) {   // a part whose chosen take is not loaded gets the first take whose name matches
   for (const part of PARTS) {
     const s = veh[part.id];
-    if (takes.size && (!s.source || (replaceMissing && !takes.has(s.source)))) s.source = [...takes.keys()].sort().find(n => part.match.test(n)) ?? '';
+    if (takes.size && (!s.source || (replaceMissing && !takes.has(s.source)))) s.source = [...takes.keys()].sort((a, b) => a < b ? -1 : a > b ? 1 : 0).find(n => part.match.test(n)) ?? '';
   }
 }
 
@@ -2506,7 +2505,7 @@ function partCard(part) {
 function renderPartBody(id) {
   const part = PARTS.find(p => p.id === id), s = veh[id], host = $('body-' + id);
   const replay = debounce(() => { if (live.has(id)) playPart(part); }, 250);
-  const names = [...takes.keys()].sort();
+  const names = [...takes.keys()].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
   const design = el('select', { ariaLabel: part.name + ' design' }, ...DESIGNS.map((d, i) => el('option', { value: i, textContent: d.name })));
   design.value = Math.max(0, DESIGNS.findIndex(d => d.name === s.name));
   const source = el('select', { ariaLabel: part.name + ' take' }, el('option', { value: '', textContent: 'Stand-in (no take)' }),
@@ -2880,7 +2879,7 @@ let reportedRange;
 function publishTransportRange(force = false) {
   if (!CLASSIC_DOCK || !window.vtxClassicSync) return;
   const clips = arr.tracks.flatMap(track => track.clips);
-  const distinct = values => [...new Set(values.filter(value => typeof value === 'string'))].sort();
+  const distinct = values => [...new Set(values.filter(value => typeof value === 'string'))].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
   const data = { duration: arrangementEnd(), sourceClipIds: distinct(clips.map(clip => clip.sourceClipId)),
     radioClipIds: distinct(clips.map(clip => clip.id)) };
   const signature = JSON.stringify(data);
@@ -3085,7 +3084,7 @@ function renderTracks() {
   if (!TR.lanes) return;
   renderHeads(); renderTimeline(); renderInspector(); syncTransport(); syncUndo();
   TR.empty.hidden = arr.tracks.length > 0;
-  const names = [...takes.keys()].sort();
+  const names = [...takes.keys()].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
   TR.libSel.replaceChildren(el('option', { value: '', textContent: names.length ? 'Choose a take from the library' : 'The library is empty' }), ...names.map(n => el('option', { value: n, textContent: takeLabel(n) })));
 }
 function renderHeads() {
@@ -3492,7 +3491,7 @@ function renderScene() {
   if (!sc.layers.length) layersCard.append(el('p', { className: 'note', textContent: takes.size ? 'No layers yet. Add one, pick a take, choose Loop for a bed or Random for one-shots such as distant calls.' : 'Add takes on the Takes bench, then build layers here.' }));
   for (const layer of sc.layers) layersCard.append(layerCard(sc, layer));
   const addLayer = el('button', { className: 'btn go', textContent: 'Add layer', style: 'margin-top:12px' });
-  addLayer.onclick = () => { if (!takes.size) { say('Add some takes first.'); return; } const used = new Set(sc.layers.map(l => l.take)); sc.layers.push(newLayer([...takes.keys()].sort().find(n => !used.has(n)) || [...takes.keys()][0])); persist(); renderScene(); const h = running.get(sc.id); if (h) startLayer(h, sc.layers[sc.layers.length - 1]); };
+  addLayer.onclick = () => { if (!takes.size) { say('Add some takes first.'); return; } const used = new Set(sc.layers.map(l => l.take)); sc.layers.push(newLayer([...takes.keys()].sort((a, b) => a < b ? -1 : a > b ? 1 : 0).find(n => !used.has(n)) || [...takes.keys()][0])); persist(); renderScene(); const h = running.get(sc.id); if (h) startLayer(h, sc.layers[sc.layers.length - 1]); };
   layersCard.append(addLayer);
   const len = dialFor(SD_LEN, sc.len, v => { sc.len = v; persist(); }, 76);
   const reroll = el('button', { className: 'btn', textContent: 'New variation', onclick: () => { sc.seed = (Math.random() * 2 ** 31) | 0; persist(); say('Random layers will fall differently in the next bounce.'); } });
@@ -3509,7 +3508,7 @@ function renderScene() {
   sceneButtons();
 }
 function layerCard(sc, layer) {
-  const names = [...takes.keys()].sort();
+  const names = [...takes.keys()].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
   const take = el('select', { ariaLabel: 'Take for layer' }, ...(takes.has(layer.take) ? [] : [el('option', { value: layer.take, textContent: takeLabel(layer.take) || 'Choose a take' })]), ...names.map(n => el('option', { value: n, textContent: takeLabel(n) })));
   take.value = layer.take;
   take.onchange = () => { layer.take = take.value; persist(); layerRestart(layer); };

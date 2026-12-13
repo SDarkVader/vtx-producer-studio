@@ -45,7 +45,7 @@ function outputName(name, fallback) {
   if (typeof name !== 'string' || !name.trim() || name.length > 160) {
     throw new TypeError('Give the output a name with up to 160 characters.');
   }
-  return name.trim().replace(/[\x00-\x1f<>:"/\\|?*]/g, '-').replace(/\.wav$/i, '') + '.wav';
+  return name.trim().replace(/[\s\S]/g, c => c.charCodeAt(0) < 32 ? '-' : c).replace(/[<>:"/\\|?*]/g, '-').replace(/\.wav$/i, '') + '.wav';
 }
 
 function soundSeed(seed) {

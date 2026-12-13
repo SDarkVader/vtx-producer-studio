@@ -115,7 +115,7 @@ function dialog(title,...body) {
   if (!$('dialog').open) $('dialog').showModal();
 }
 const close = () => { if ($('dialog').open) $('dialog').close(); };
-const safeName = name => (name || 'Untitled project').trim().replace(/[<>:"/\\|?*\x00-\x1f]/g,'-').slice(0,100) || 'Untitled project';
+const safeName = name => (name || 'Untitled project').trim().replace(/[\s\S]/g, c => c.charCodeAt(0) < 32 ? '-' : c).replace(/[<>:"/\\|?*]/g,'-').slice(0,100) || 'Untitled project';
 const sourceLabel = item => assets.get(item?.assetId)?.name || item?.sourceName || 'Media unavailable';
 const local = {
   get(key) { try{return JSON.parse(localStorage.getItem('vtx-production:'+key));}catch{return null;} },
@@ -136,7 +136,13 @@ async function api(path,init) {
   return result;
 }
 const projectBin = () => new Set(project.mediaIds);
-const pendingInProject = () => project.mediaIds.some(id=>pending.has(id));
+const missingInProject = () => project.mediaIds.some(id=>!assets.has(id));
+const pendingInProject = () => missingInProject() || project.mediaIds.some(id=>pending.has(id));
+function mediaStatus() {
+  if (missingInProject()) status('error','Relink missing media');
+  else if (project.mediaIds.some(id=>pending.get(id)?.error)) status('error','Retry failed media');
+  else status('working',pendingInProject()?'Saving media…':'Saving…');
+}
 const resolveUrl = asset => asset?.source!=='drive' ? asset?.proxyUrl || asset?.url || null : null;
 const activeClip = () => project.clips.find(clip=>clip.id===selectedClip);
 const activeTrack = () => project.tracks.find(track=>track.id===selectedTrack);
@@ -328,7 +334,7 @@ function markDirty() {
   revision++; dirty=true;
   locate(project.id);
   local.set('draft:'+project.id,{project,version});
-  if (!conflict) status('working',pendingInProject()?'Saving media…':'Saving…');
+  if (!conflict) mediaStatus();
   clearTimeout(saveTimer);
   saveTimer=setTimeout(()=>void save(),580);
 }
@@ -369,8 +375,12 @@ async function save(force=false) {
   clearTimeout(saveTimer);
   while (saving) await saving;
   if (conflict) {if(force) showConflict();return false;}
+  if (pendingInProject()) {
+    mediaStatus();
+    if (force) note('Wait for uploads or retry, relink or remove missing media in the bin.');
+    return false;
+  }
   if (!dirty && (!force || version)) return true;
-  if (pendingInProject()) {status('working','Saving media…');if(force) note('Wait for media uploads or retry failed items in the bin.');return false;}
   const snapshot=copy(project), sequence=revision, base=version;
   status('working','Saving…');
   const task=(async()=>{
@@ -413,7 +423,7 @@ function activate(next,versionNumber=0) {
   locate(version?project.id:null);
   $('project-name').value=project.name;
   engine.seek(time);
-  status('saved',version?'Saved to cloud':'New project');
+  if (pendingInProject()) mediaStatus(); else status('saved',version?'Saved to cloud':'New project');
   render();
   if (dockStarted) radio.activate(project.id);
 }
@@ -513,12 +523,13 @@ function readDuration(url,kind) {
     media.src=url;
   });
 }
-async function stage(file,duration) {
+async function stage(file,duration,id=uuid()) {
   const type=guessType(file), family=type.split('/')[0];
   const kind=['audio','video','image'].includes(family)?family:'document';
   const url=URL.createObjectURL(file);
-  const item={id:uuid(),name:file.name,kind,type,url,file,size:file.size,group:'studio',source:'local',
+  const item={id,name:file.name,kind,type,url,file,size:file.size,group:'studio',source:'local',
     createdAt:new Date().toISOString(),duration:duration || await readDuration(url,kind)};
+  local.set('import:'+item.id,{name:item.name,size:item.size,type:item.type});
   pending.set(item.id,item);assets.set(item.id,item);
   if (item.size<=256*1024*1024) void keepPending(item);
   return item;
@@ -532,10 +543,11 @@ async function upload(item) {
       onProgress:(n,total)=>{$('bin-status').textContent=item.name+' · '+Math.floor(n/total*100)+'%';}});
     pending.delete(item.id);
     assets.set(item.id,{...asset,source:'cloud'});
+    local.remove('import:'+item.id);
     await dropPending(item.id);
     setTimeout(()=>URL.revokeObjectURL(item.url),30000);
     return true;
-  } catch(error) {item.error=error.message;note(item.name+' · '+error.message);return false;}
+  } catch(error) {item.error=error.message;mediaStatus();note(item.name+' · '+error.message);return false;}
   finally {
     item.uploading=false;
     renderBin();
@@ -576,7 +588,7 @@ function addToBin(asset) {
 }
 function removeBin(asset) {
   if (project.clips.some(clip=>clip.assetId===asset.id)) {note('Remove its timeline clips before removing this source from the bin.');return;}
-  modify(data=>{removeFromBin(data,asset.id);},{history:false});
+  if (modify(data=>{removeFromBin(data,asset.id);},{history:false})) local.remove('import:'+asset.id);
 }
 function renderBin() {
   const bin=projectBin(), shared=$('bin-scope').value==='shared', search=$('bin-search').value.trim().toLowerCase();
@@ -602,7 +614,46 @@ function renderBin() {
     item.append(el('span','asset-type',{video:'V',audio:'A',image:'I',document:'D'}[asset.kind]||'·'),main,ops);
     list.append(item);
   }
-  if (!matches.length) list.append(el('p','hint',search?'No files match your search.':shared?'The shared library is empty.':'Import files here or select Shared library. Place a source when you want it on the timeline.'));
+
+  // Assets too large for the temporary store can leave a durable draft ID without
+  // a file. Never invent media or attach another file with a matching name.
+  if (!shared) for (const id of bin) {
+    if (assets.has(id)) continue;
+    const original=local.get('import:'+id);
+    const name=original?.name || project.clips.find(c=>c.assetId===id)?.sourceName || id;
+    const item=el('div','asset');
+    item.dataset.kind='missing';
+    const main=el('div','asset-main');
+    main.append(el('strong',null,name),el('small',null,'Missing media'));
+    const owner=project.id;
+    const relink=button('Relink',()=>{
+      const picker=Object.assign(el('input'),{type:'file'});
+      picker.onchange=async()=>{
+        const file=picker.files[0];
+        if (!file || owner!==project.id || !projectBin().has(id) || assets.has(id) || imports) return;
+        if (!file.size || file.size>maxMediaUploadSize ||
+            (original && (file.size!==original.size || guessType(file)!==original.type))) {
+          note('Choose the original file with the same format and size.');return;
+        }
+        imports=true;
+        try {
+          const replacement=await stage(file,0,id);
+          markDirty();
+          if (await upload(replacement) && replacement.kind==='video') void syncProjectVideoAudio([id]);
+        } finally {
+          imports=false;
+          render();
+          if (!pendingInProject()) void save();
+        }
+      };
+      picker.click();
+    });
+    const actions=el('div','asset-actions');
+    actions.append(relink,button('Remove',()=>removeBin({id})));
+    item.append(el('span','asset-type','!'),main,actions);
+    list.append(item);
+  }
+  if (!matches.length && !list.childNodes.length) list.append(el('p','hint',search?'No files match your search.':shared?'The shared library is empty.':'Import files here or select Shared library. Place a source when you want it on the timeline.'));
   $('bin-items').replaceChildren(list);
   if (![...pending.values()].some(item=>item.uploading)) $('bin-status').textContent=matches.length+' '+(matches.length===1?'source':'sources')+(shared?' in shared library':' in this project');
 }
@@ -1427,7 +1478,7 @@ click('save',()=>void saveWorkspace());
 click('export',()=>{
   showProgram();engine.pause();
   openProductionExport({ui,project,trackId:selectedTrack,engine,assets,dialog,close,pitchResult,
-    setBusy:busy=>{exportBusy=busy;renderTransport();},
+    setBusy:busy=>{exportBusy=busy;if (busy) error='';renderTransport();},
     onProjectUpdate:patch=>modify(()=>{Object.assign(project,patch);})});
 });
 click('program',showProgram);
@@ -1551,7 +1602,8 @@ for (const item of await getPending()) {
   pending.set(asset.id,asset);assets.set(asset.id,asset);
 }
 const projectId=new URL(location.href).searchParams.get('project');
-await Promise.allSettled([refreshAssets().catch(error=>note(error.message)),refreshProjects(),
+await refreshAssets().catch(error=>note(error.message));
+await Promise.allSettled([refreshProjects(),
   projectId && /^[a-zA-Z0-9_-]{1,100}$/.test(projectId) ? openProject(projectId,{initial:true}) : Promise.resolve()]);
 dockStarted=true;
 radio.activate(project.id);

@@ -827,13 +827,14 @@ function createStreamingDeck(context, onError) {
     const node = context.createMediaElementSource(element);
     const source = { element, node, url, priming: false, pending: false, wanted: false,
       disconnect: null, failed: false };
-    element.addEventListener('error', () => {
-      if (sources.get(clip.id) !== source || source.failed) return;
+    source.fail = (error) => {
+      if (error?.name === 'AbortError' || sources.get(clip.id) !== source || source.failed) return;
       source.failed = true;
-      if (clip.kind === 'audio' || clip.asset?.hasAudio === true) {
+      if (clip.kind === 'audio' || clip.asset?.hasAudio === true || clip.asset?.audioId || clip.asset?.audioUrl) {
         onError?.('Could not stream audio from ' + (clip.asset?.name || 'this file') + '.');
       }
-    });
+    };
+    element.addEventListener('error', source.fail);
     sources.set(clip.id, source);
     element.src = url;
     return source;
@@ -854,9 +855,7 @@ function createStreamingDeck(context, onError) {
     source.priming = priming;
     Promise.resolve(source.element.play()).then(() => {
       if (!source.wanted) source.element.pause();
-    }, (error) => {
-      if (error?.name !== 'AbortError') source.failed = true;
-    }).finally(() => {
+    }, source.fail).finally(() => {
       source.pending = false;
       source.priming = false;
     });

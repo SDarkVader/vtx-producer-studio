@@ -133,6 +133,18 @@ export function audioToVideo(project,assets,payload) {
         const clip=makeClip({...asset,duration:settings.in+settings.duration*settings.rate},track.id,settings.start,
           {in:settings.in,duration:settings.duration});
         Object.assign(clip,settings,{radioClipId:id,radioSignature:signature});
+        // A returned edit replaces its source in the mix. Keep existing mute choices
+        // on repeat transfers and leave the source available for Use source audio.
+        if (settings.audioSourceClipId) {
+          const paired = next.clips.find(c=>c.audioSourceClipId===settings.audioSourceClipId);
+          const source = next.clips.find(c=>c.id===settings.audioSourceClipId);
+          const video = next.tracks.find(t=>t.id===source.trackId);
+          if (paired) clip.audioMuted = Boolean(paired.audioMuted);
+          else {
+            clip.audioMuted = Boolean(source.audioMuted || source.muted || video?.audioMuted || video?.muted);
+            source.audioMuted = true;
+          }
+        }
         next.clips.push(clip);
         result.added++;
       }
