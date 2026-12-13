@@ -18,10 +18,8 @@ async function readConfiguration() {
   if (stdin.isTTY) console.error('Ready for import configuration on stdin (input is hidden).');
   let configuration;
   try {
-    for await (const line of input) {
-      configuration = JSON.parse(line);
-      break;
-    }
+    const { value, done } = await input[Symbol.asyncIterator]().next();
+    if (!done) configuration = JSON.parse(value);
   } catch {
     throw new Error("Expected one JSON object with origin, token, and packDir on standard input.");
   } finally {

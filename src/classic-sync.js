@@ -401,7 +401,11 @@
       const extAt = asset.name.lastIndexOf('.');
       const base = extAt > 0 ? asset.name.slice(0, extAt) : asset.name;
       const ext = extAt > 0 ? asset.name.slice(extAt) : '';
-      for (let n = 2; takeSourceMismatch(used.get(name), asset); n++) name = `${base} (${n})${ext}`;
+      let n = 2;
+      while (takeSourceMismatch(used.get(name), asset)) {
+        name = `${base} (${n})${ext}`;
+        n++;
+      }
       if (name !== asset.name) takeNames[asset.id] = name;
       used.set(name, { assetId: asset.id });
     }

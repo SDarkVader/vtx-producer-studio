@@ -131,7 +131,8 @@ function paintStrikes(output, recipe, preset, duration, intensity, tone, noise) 
   const isStep = preset === 'stone-steps' || preset === 'gravel-steps';
   const room = 1 / sampleRate;
   let at = preset === 'rain-glass' ? noise() / 30 : Math.min(.085, duration * .13);
-  for (let event = 0; at < duration; event += 1) {
+  let event = 0;
+  while (at < duration) {
     const start = Math.floor(at * sampleRate);
     const tail = decay * (.72 + noise() * .53);
     const span = Math.min(size - start, Math.ceil(tail * 6 * sampleRate));
@@ -157,6 +158,7 @@ function paintStrikes(output, recipe, preset, duration, intensity, tone, noise) 
     }
     const variation = isStep ? .90 + noise() * .20 : .45 + noise() * 1.1;
     at += variation / (pace * (.70 + intensity * .6));
+    event += 1;
   }
 }
 

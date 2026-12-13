@@ -60,7 +60,7 @@ function store(key, bytes, { httpMetadata, customMetadata }) {
 
 const bucket = {
   async list({ prefix, limit, cursor }) {
-    const keys = [...storage.keys()].filter((key) => key.startsWith(prefix)).sort();
+    const keys = [...storage.keys()].filter((key) => key.startsWith(prefix)).sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
     const offset = Number(cursor || 0);
     const next = offset + limit;
     return {

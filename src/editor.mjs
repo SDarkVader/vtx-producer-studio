@@ -1,4 +1,4 @@
-import {makeProject,normalizeProject,assertProjectFile,includeMedia,removeFromBin,makeTrack,makeClip,sequenceEnd,splitClip,copyTracks,relinkClassicMedia,mergeClassicSettings,withoutRadioLink} from './production-state.mjs';
+import {makeProject,normalizeProject,assertProjectFile,includeMedia,removeFromBin,occupiedRange,makeTrack,makeClip,sequenceEnd,splitClip,copyTracks,relinkClassicMedia,mergeClassicSettings,withoutRadioLink} from './production-state.mjs';
 import {createMediaEngine,looks,effects,keyframeValues} from './media-engine.mjs';
 import {bearingAssets} from './bearing.mjs';
 import {makeProject as sampleProject,projectPresets} from './templates.mjs';
@@ -366,14 +366,32 @@ function showConflict() {
       local.remove('draft:'+project.id);
       activate(normalizeProject(remote.data,remote.id),remote.version);
       close();
-    }),button('Keep my edits as a new project',()=>{
+    }),button('Keep my edits as a new project',async event=>{
+      const owner=project.id;
+      const priorDraft=local.get('draft:'+owner);
       const draft=copy(project);draft.id=uuid();draft.name=project.name.slice(0,84)+' · Recovered';
-      activate(draft);markDirty();close();void save();
+      const control=event.currentTarget;
+      control.disabled=true;
+      try {
+        if (!await flushRadio()) return;
+        await copyAudioSession(owner,draft.id);
+        if (project.id!==owner) return;
+        activate(draft);markDirty();close();
+        if (await save() && JSON.stringify(local.get('draft:'+owner))===JSON.stringify(priorDraft)) {
+          local.remove('draft:'+owner);
+        }
+      } catch(error) {
+        note('Could not copy the Audio session. '+error.message);
+      } finally { control.disabled=false; }
     },{primary:true})));
 }
 async function save(force=false) {
   clearTimeout(saveTimer);
-  while (saving) await saving;
+  for (;;) {
+    const inFlight = saving;
+    if (!inFlight) break;
+    await inFlight;
+  }
   if (conflict) {if(force) showConflict();return false;}
   if (pendingInProject()) {
     mediaStatus();
@@ -464,13 +482,19 @@ async function startProject(next,shouldSave=true,copyFrom=null) {
   if (!await flushRadio() || (dirty && !await save(true))) return;
   if (copyFrom) {
     try {
-      const {project:audio}=await api(route('classic_'+copyFrom));
-      if (audio) await api(route('classic_'+next.id),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({version:0,data:audio.data})});
+      await copyAudioSession(copyFrom,next.id);
     } catch(error) {note('Could not copy the Audio session. '+error.message);return;}
   }
   activate(normalizeProject(next,next.id));
   close();
   if (shouldSave) {markDirty();await save();}
+}
+
+async function copyAudioSession(sourceId,destinationId) {
+  const {project:audio}=await api(route('classic_'+sourceId));
+  if (audio) await api(route('classic_'+destinationId),{
+    method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({version:0,data:audio.data}),
+  });
 }
 
 function hydrateAssets(list) {
@@ -704,7 +728,7 @@ async function place(asset,{trackId,time:at=time,in:offset=0,duration}={}) {
   if (trackId && !compatible(desired,asset)) {note(asset.kind==='audio'?'Drop this source on an audio track.':'Drop this source on a video track.');return;}
   const kind=asset.kind==='audio'?'audio':'video';
   const span=Math.max(frame,Math.min(duration ?? length-offset,length-offset));
-  const overlaps=track=>project.clips.some(clip=>clip.trackId===track.id && clip.start<at+span-.001 && clip.start+clip.duration>at+.001);
+  const overlaps=track=>occupiedRange(project,track.id,at,span);
   if (trackId && overlaps(desired)) {note('This range is occupied. Move the clip or choose an empty lane.');return;}
   const found=compatible(desired,asset)&&!overlaps(desired)?desired:project.tracks.find(track=>compatible(track,asset)&&!overlaps(track));
   const track=found || makeTrack(project,kind);
@@ -762,6 +786,12 @@ function keyOffset(clip,delta) {
 function editClip(id,patch) {
   const clip=project.clips.find(clip=>clip.id===id);
   if (!clip) return;
+  if ((patch.start!=null || patch.duration!=null || patch.trackId!=null) &&
+      occupiedRange(project,patch.trackId ?? clip.trackId,patch.start ?? clip.start,patch.duration ?? clip.duration,id)) {
+    note('This range is occupied. Move the clip or choose an empty lane.');
+    renderInspector();
+    return;
+  }
   const trim=patch.duration!=null && patch.duration!==clip.duration && patch.start!=null && patch.start!==clip.start;
   const keys=trim?keyOffset(clip,patch.start-clip.start):{};
   const resume=playback.playing&&!source;
@@ -798,6 +828,10 @@ function duplicateClip() {
   const clip=activeClip();
   if (!clip) return;
   const clone={...withoutRadioLink(clip),id:uuid(),start:ms(clip.start+clip.duration)};
+  if (occupiedRange(project,clone.trackId,clone.start,clone.duration)) {
+    note('The next range is occupied. Move the clip or choose an empty lane.');
+    return;
+  }
   if (modify(()=>{project.clips.push(clone);selectedClip=clone.id;})) seek(clone.start);
 }
 function removeTrack() {
@@ -1467,7 +1501,6 @@ click('import',()=>{if(!recorder&&!exportBusy)$('media-file').click();});
 click('new-project',newDialog);
 click('duplicate',()=>{
   const next=copy(project);next.id=uuid();next.name=project.name.slice(0,90)+' · Copy';
-  next.tracks=next.tracks.map(withoutRadioLink);next.clips=next.clips.map(withoutRadioLink);
   void startProject(next,true,project.id);
 });
 click('reuse',reuseDialog);

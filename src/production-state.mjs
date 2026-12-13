@@ -43,6 +43,13 @@ export function removeFromBin(project, id) {
   return true;
 }
 
+export function occupiedRange(project, trackId, start, duration, excludeId = null) {
+  const toMillis = value => Math.round(value * 1000);
+  const from = toMillis(start), end = toMillis(start + duration);
+  return list(project?.clips).some(clip => clip.id !== excludeId && clip.trackId === trackId &&
+    toMillis(clip.start) < end && toMillis(clip.start + clip.duration) > from);
+}
+
 export function makeTrack(project, kind, name) {
   if (!KINDS.includes(kind)) throw new TypeError('Choose a video or audio track.');
   const prefix = kind === 'video' ? 'Video' : 'Audio';

@@ -77,7 +77,7 @@ export function openProductionExport({
   const hasPitch = Array.isArray(pitchResult?.frames) && Array.isArray(pitchResult?.notes);
   const output = select(modes.filter(([key]) => key !== 'pitch' || hasPitch),
     picture ? 'video' : stemTracks.length ? 'wav' : 'project');
-  const resolution = select([['540', '540p proxy · 854×480'], ['720', 'HD · 1280×720'], ['1080', 'Full HD · 1920×1080']], '720');
+  const resolution = select([['540', '480p proxy · 854×480'], ['720', 'HD · 1280×720'], ['1080', 'Full HD · 1920×1080']], '720');
   const frameRate = select([['24', '24 fps'], ['25', '25 fps'], ['30', '30 fps'], ['60', '60 fps']], '30');
   const format = select([['auto', 'Auto · MP4 preferred'], ['mp4', 'MP4'], ['webm', 'WebM']], 'auto');
   const channel = select([['', 'Full stereo mix'], ...stemTracks.map(track => [track.id,

@@ -272,7 +272,7 @@ body[data-docked] main{min-width:0;overflow:visible}
 </style>
 <header class="top gut">
   <div class="wrap">
-    <canvas id="meter" width="88" height="56" aria-hidden="true"></canvas>
+    <canvas id="meter" width="88" height="56" aria-hidden="true" tabindex="-1"></canvas>
     <div class="now">
       <div class="t" id="nowTitle">VTX Producer</div>
       <div class="s" id="nowSub" role="status" aria-live="polite">Add songs on the Music bench</div>
@@ -3829,7 +3829,7 @@ async function busy(btn, label, work) {
   try { await work(); } catch (e) { say('That did not work: ' + (e?.message || e)); console.error(e); }
   finally { if (btn) { btn.disabled = false; btn.textContent = was; } }
 }
-const safe = s => stem(s).replace(/[^\w\-]+/g, '_').replace(/^_+|_+$/g, '') || 'sound';
+const safe = s => stem(s).replace(/[^\w\-]+/g, '_').replace(/^(?:_+)|(?:_+)$/g, '') || 'sound';
 const wavBits = () => prefs.bits16 ? 16 : 24;
 
 // ---------- bounces ----------
