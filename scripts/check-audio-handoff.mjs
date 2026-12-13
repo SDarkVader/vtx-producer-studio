@@ -49,6 +49,34 @@ const sourceOnly = await tracksForAudio({ project, assets, assetId: sound.id, pl
 assert.equal(sourceOnly[0].clips[0].start, 5);
 assert.equal(sourceOnly[0].clips[0].offset, 2);
 assert.equal(sourceOnly[0].clips[0].duration, 4);
+// A video-timeline audio clip returns to its original track and clip, rather
+// than being doubled alongside the unedited source.
+const audioProject = makeProject('Audio round trip');
+const audioTrack = makeTrack(audioProject, 'audio');
+const originalAudio = makeClip(sound, audioTrack.id, 0, { duration: 2 });
+const neighbour = makeClip(sound, audioTrack.id, 2, { in: 2, duration: 2 });
+audioProject.tracks.push(audioTrack);
+audioProject.clips.push(originalAudio, neighbour);
+audioProject.mediaIds.push(sound.id);
+const audioPayload = { mode:'arrangement', assetIds:['sound'], tracks:[{ id:'classic-track', linkedId:audioTrack.id,
+  clips:[{ id:'classic-clip', linkedId:originalAudio.id, assetId:'sound', start:0, offset:0, duration:2, gain:-6, rate:1 }] }] };
+const returned = audioToVideo(audioProject, assets, audioPayload);
+assert.equal(returned.project.tracks.length, 1);
+assert.equal(returned.project.clips.length, 2);
+assert.equal(returned.project.clips.find(item => item.id === originalAudio.id).radioClipId, 'classic-clip');
+assert.ok(Math.abs(returned.project.clips.find(item => item.id === originalAudio.id).gain - 10 ** (-6 / 20)) < 1e-10);
+assert.equal(audioToVideo(returned.project, assets, audioPayload).changed, false);
+const collision = structuredClone(audioPayload);
+collision.tracks[0].clips[0].duration = 3;
+assert.throws(() => audioToVideo(returned.project, assets, collision), /overlaps another clip/);
+assert.equal(returned.project.clips.find(item => item.id === originalAudio.id).duration, 2);
+const splitReturn = structuredClone(audioPayload);
+splitReturn.tracks[0].clips[0].duration = 1;
+splitReturn.tracks[0].clips.push({ id:'classic-right', assetId:'sound', start:1, offset:1, duration:1, gain:0, rate:1 });
+const splitResult = audioToVideo(returned.project, assets, splitReturn);
+assert.equal(splitResult.project.tracks.length, 1);
+assert.equal(splitResult.project.clips.length, 3);
+assert.equal(splitResult.project.clips.find(item => item.id === originalAudio.id).duration, 1);
 await assert.rejects(tracksForAudio({ project: videoProject, assets, clipId: cut.id,
   resolveVideoAudio: async () => { throw new DOMException('Cancelled', 'AbortError'); } }), { name: 'AbortError' });
 const missing = audioToVideo(project, assets, { mode: 'arrangement', assetIds: ['missing'], tracks: [

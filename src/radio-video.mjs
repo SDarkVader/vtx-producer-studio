@@ -108,12 +108,18 @@ function incomingArrangementClips(incoming, trackIndex, assets, project, missing
     const linkedSource=validId(clip.linkedId) && project.clips.find(item=>item.id===clip.linkedId &&
       assets.get(item.assetId)?.kind==='video');
     if (linkedSource) settings.audioSourceClipId=linkedSource.id;
-    return [{id:validId(clip.id)?clip.id:'legacy-clip-'+trackIndex+'-'+clipIndex,asset,settings}];
+    return [{id:validId(clip.id)?clip.id:'legacy-clip-'+trackIndex+'-'+clipIndex,
+      linkedId:validId(clip.linkedId)?clip.linkedId:null,asset,settings}];
   });
 }
 
 function returnedAudioTrack(project, incoming, nativeTrackId, result) {
   let track=project.tracks.find(item=>item.kind==='audio' && item.radioTrackId===nativeTrackId);
+  if (!track && validId(incoming.linkedId)) {
+    track=project.tracks.find(item=>item.id===incoming.linkedId && item.kind==='audio' &&
+      (!item.radioTrackId || item.radioTrackId===nativeTrackId));
+    if (track) { track.radioTrackId=nativeTrackId; result.changed=true; }
+  }
   const settings={name:typeof incoming.name==='string'&&incoming.name.trim()?incoming.name.trim().slice(0,100):null,
     gain:linear(incoming.gain),pan:bounded(incoming.pan,-1,1),muted:!!incoming.muted,solo:!!incoming.solo};
   const signature=JSON.stringify(settings);
@@ -142,17 +148,20 @@ function replaceSourceAudio(project, clip, sourceClipId) {
   }
 }
 
-function applyReturnedClip(project, entry, nativeTrackId, track, result, available) {
-  const {id,asset,settings}=entry;
+function applyReturnedClip(project, entry, nativeTrackId, track, result, available, touched) {
+  const {id,linkedId,asset,settings}=entry;
   available.add(asset.id);
   const signature=JSON.stringify({trackId:nativeTrackId,...settings});
   const existing=project.clips.find(clip=>clip.radioClipId===id &&
-    project.tracks.some(row=>row.id===clip.trackId && row.kind==='audio'));
+    project.tracks.some(row=>row.id===clip.trackId && row.kind==='audio')) ||
+    project.clips.find(clip=>clip.id===linkedId && clip.trackId===track.id &&
+      (!clip.radioClipId || clip.radioClipId===id));
   if (existing) {
     if (existing.radioSignature!==signature) {
-      Object.assign(existing,settings,{trackId:track.id,radioSignature:signature});
+      Object.assign(existing,settings,{trackId:track.id,radioClipId:id,radioSignature:signature});
       result.updated++;
     }
+    touched.add(existing.id);
     return;
   }
   const clip=makeClip({...asset,duration:settings.in+settings.duration*settings.rate},track.id,settings.start,
@@ -161,16 +170,25 @@ function applyReturnedClip(project, entry, nativeTrackId, track, result, availab
   // Returned edits replace their source in the mix while retaining mute choices.
   replaceSourceAudio(project,clip,settings.audioSourceClipId);
   project.clips.push(clip);
+  touched.add(clip.id);
   result.added++;
 }
 
-function appendReturnedArrangement(project, assets, payload, result, available, missing) {
+function appendReturnedArrangement(project, assets, payload, result, available, missing, touched) {
   for (const [trackIndex,incoming] of rows(payload.tracks).slice(0,100).entries()) {
     const nativeTrackId=validId(incoming?.id)?incoming.id:'legacy-track-'+trackIndex;
     const clips=incomingArrangementClips(incoming,trackIndex,assets,project,missing);
     if (!clips.length) continue;
     const track=returnedAudioTrack(project,incoming,nativeTrackId,result);
-    for (const clip of clips) applyReturnedClip(project,clip,nativeTrackId,track,result,available);
+    for (const clip of clips) applyReturnedClip(project,clip,nativeTrackId,track,result,available,touched);
+  }
+}
+
+function ensureReturnedRangesAreFree(project,touched) {
+  for (const clip of project.clips.filter(item=>touched.has(item.id))) {
+    const occupied=project.clips.some(other=>other.id!==clip.id && other.trackId===clip.trackId &&
+      clip.start<other.start+other.duration-0.001 && other.start<clip.start+clip.duration-0.001);
+    if (occupied) throw new Error('Returned audio overlaps another clip on the same track. Move or trim it before sending.');
   }
 }
 
@@ -179,11 +197,15 @@ export function audioToVideo(project,assets,payload) {
   const missing=new Set(rows(payload?.missing).filter(name=>typeof name==='string'));
   const result={project:next,added:0,updated:0,tracksAdded:0,assetIds:[],missing:[],changed:false};
   const available=new Set();
+  const touched=new Set();
   for (const id of ids(payload?.assetIds)) {
     if (playableAudio(assets.get(id))) available.add(id);
     else missing.add(id);
   }
-  if (payload?.mode==='arrangement') appendReturnedArrangement(next,assets,payload,result,available,missing);
+  if (payload?.mode==='arrangement') {
+    appendReturnedArrangement(next,assets,payload,result,available,missing,touched);
+    ensureReturnedRangesAreFree(next,touched);
+  }
   result.assetIds=[...available];
   result.missing=[...missing];
   result.changed ||= !!(result.added || result.updated || result.tracksAdded ||
